@@ -6,6 +6,8 @@ import QtQuick
 Item {
     id: root
     property bool toolbarVisible: true
+    property bool editingCanvas: false
+    readonly property real barHeight: toolbar.height
     property rect selectionRect: Qt.rect(0, 0, 0, 0)
     property alias colorPanelVisible: colorPanel.visible
     property string toolbarTooltipText: ""
@@ -25,7 +27,8 @@ Item {
 
     // Grouped: tools, color, history, output; `group` starts a new group
     // after a divider. Icons are the shell's Nerd Font glyphs.
-    readonly property var actions: [
+    readonly property var actions: allActions.filter(item => !editingCanvas || item.action !== "scroll")
+    readonly property var allActions: [
         {key: "V", action: "select", icon: "\u{F01BF}", hint: "Select"},
         {key: "R", action: "rect", icon: "\u{F0763}", hint: "Rectangle"},
         {key: "E", action: "ellipse", icon: "\u{F0766}", hint: "Ellipse"},
@@ -56,7 +59,7 @@ Item {
     readonly property color panelSurface: theme.background
     readonly property color toolbarInk: theme.foreground
     readonly property color panelBorder: theme.border
-    readonly property color toolbarHover: alpha(toolbarInk, 0.08)
+    readonly property color toolbarHover: alpha(toolbarInk, theme.hoverAlpha)
     readonly property color dividerColor: alpha(toolbarInk, 0.12)
 
     function showToolbarTooltip(hint, button, key) {
@@ -167,7 +170,7 @@ Item {
                 root.trigger(modelData.action)
             }
         }
-        readonly property bool divided: modelData.group === true
+        readonly property bool divided: !forScroll && modelData.group === true
         readonly property bool selected: document.tool === modelData.action
         objectName: forScroll ? "scroll_" + modelData.action
                     : modelData.action === "color" ? "colorButton" : "tool_" + modelData.action
@@ -258,9 +261,11 @@ Item {
         radius: theme.radius
         color: root.panelSurface
         border.color: root.panelBorder
-        x: Math.max(8, Math.min(root.selectionRect.x + root.selectionRect.width - width,
+        x: root.editingCanvas ? (root.width - width) / 2
+           : Math.max(8, Math.min(root.selectionRect.x + root.selectionRect.width - width,
                                 root.width - width - 8))
-        y: root.selectionRect.y + root.selectionRect.height + height + 8 < root.height
+        y: root.editingCanvas ? root.height - height - 8
+           : root.selectionRect.y + root.selectionRect.height + height + 8 < root.height
            ? root.selectionRect.y + root.selectionRect.height + 8
            : Math.max(8, root.selectionRect.y - height - 8)
 
@@ -283,29 +288,27 @@ Item {
         }
     }
 
-    // Right of the selection, else left, below, above; a zero size when none
-    // fits, which the overlay passes to scrollCapture.start() to refuse.
+    // Reserve room outside the capture. The panel grows upwards from a stable button row.
     readonly property bool scrollPanelFits: scrollPanelRect.width > 0
     readonly property rect scrollPanelRect: {
-        const s = selectionRect, w = scrollPanelWidth
-        const gap = scrollPanelGap, m = scrollPanelMargin
-        const h = Math.min(scrollPanelHeight, height - 2 * m)
-        const minHeight = 122 // controls plus at least 60 px of preview
-        const sideY = Math.max(m, Math.min(s.y, height - h - m))
-        const flowX = Math.max(m, Math.min(s.x + s.width - w, width - w - m))
-        const tallEnough = h >= minHeight
-        if (tallEnough && width - s.x - s.width >= gap + w + m)
-            return Qt.rect(s.x + s.width + gap, sideY, w, h)
-        if (tallEnough && s.x >= gap + w + m)
-            return Qt.rect(s.x - gap - w, sideY, w, h)
+        const s = selectionRect, gap = scrollPanelGap, m = scrollPanelMargin
+        const w = scrollPanelWidth, h = Math.min(scrollPanelHeight, height - 2 * m)
+        const minHeight = 122
+        const sideY = Math.max(m, Math.min(s.y + s.height - h, height - h - m))
+        const right = width - s.x - s.width - gap - m
+        const left = s.x - gap - m
+        if (h >= minHeight && right >= w)
+            return Qt.rect(s.x + s.width + gap, sideY, right, h)
+        if (h >= minHeight && left >= w)
+            return Qt.rect(m, sideY, left, h)
         const below = height - s.y - s.height - gap - m
         const above = s.y - gap - m
         if (width >= w + 2 * m && Math.max(above, below) >= minHeight) {
-            const panelHeight = Math.min(h, Math.max(above, below))
-            const y = below >= above ? s.y + s.height + gap : s.y - gap - panelHeight
-            return Qt.rect(flowX, y, w, panelHeight)
+            const available = Math.min(h, Math.max(above, below))
+            const y = below >= above ? s.y + s.height + gap : s.y - gap - available
+            return Qt.rect(m, y, width - 2 * m, available)
         }
-        return Qt.rect(width - w - m, m, 0, 0)
+        return Qt.rect(0, 0, 0, 0)
     }
 
     Rectangle {
@@ -314,10 +317,16 @@ Item {
         visible: root.scrollPanelVisible && root.scroll !== null
         onVisibleChanged: if (!visible) root.hideToolbarTooltip()
         z: 10
-        x: root.scrollPanelRect.x
-        y: root.scrollPanelRect.y
-        width: root.scrollPanelWidth
-        height: root.scrollPanelRect.height
+        readonly property rect slot: root.scrollPanelRect
+        readonly property real aspect: visible && root.scroll.ready
+            ? root.scroll.imageWidth / Math.max(1, root.scroll.imageHeight)
+            : root.selectionRect.width / Math.max(1, root.selectionRect.height)
+        readonly property int controlsHeight: 62 + (scrollStatus.visible ? scrollStatus.height + 4 : 0)
+        x: Math.max(slot.x, Math.min(root.selectionRect.x + root.selectionRect.width - width,
+                                     slot.x + slot.width - width))
+        y: slot.y + slot.height - height
+        width: Math.min(slot.width, Math.max(root.scrollPanelWidth, Math.min(376, Math.round(80 * aspect) + 16)))
+        height: Math.min(slot.height, controlsHeight + Math.max(1, Math.round((width - 16) / Math.max(0.01, aspect))))
         radius: theme.radius
         color: root.panelSurface
         border.color: root.panelBorder
@@ -330,11 +339,11 @@ Item {
         Column {
             x: 8
             y: 8
-            width: 160
+            width: Math.max(0, scrollPanel.width - 16)
             spacing: 4
             Rectangle {
-                width: 160
-                height: Math.max(0, scrollPanel.height - 62 - (scrollStatus.visible ? scrollStatus.height + 4 : 0))
+                width: parent.width
+                height: Math.max(0, scrollPanel.height - scrollPanel.controlsHeight)
                 color: root.alpha(root.toolbarInk, 0.06)
                 Image {
                     objectName: "scrollPreview"
@@ -349,7 +358,7 @@ Item {
             }
             Text {
                 objectName: "scrollSize"
-                width: 160
+                width: parent.width
                 height: 14
                 textFormat: Text.PlainText
                 text: scrollPanel.visible && root.scroll.ready
@@ -362,7 +371,7 @@ Item {
                 id: scrollStatus
                 objectName: "scrollStatus"
                 visible: text.length > 0
-                width: 160
+                width: parent.width
                 clip: true
                 textFormat: Text.PlainText
                 text: scrollPanel.visible ? root.scroll.status : ""
@@ -377,7 +386,8 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 Repeater {
                     model: [{action: "cancel", icon: "\u{F0156}", hint: "Back to selection"},
-                            ...root.actions.filter(item => item.action === "save" || item.action === "copy")]
+                            {action: "edit", icon: "\u{F03EB}", hint: "Edit", key: "E"},
+                            ...root.actions.filter(item => ["pin", "save", "copy"].includes(item.action))]
                     delegate: ToolButton {
                         forScroll: true
                         enabled: scrollPanel.visible && (modelData.action === "cancel" || root.scroll.ready)

@@ -70,7 +70,11 @@ Click to select a window or monitor, or drag to select a region. Before selectin
 
 **Scrolling capture:** Select the scrolling content on one unrotated monitor, leaving room beside it for the preview. Press `L` or click **Scroll**. Wait for the preview, then scroll up, down, left or right inside the selection. The first matched movement locks the direction. To change direction, click **×** and start again. Keep at least a third of each view in common. If the preview stops growing, scroll back slowly until the images overlap again. Avoid video, large blank areas and repeating patterns.
 
-Click **×** to return to the original frozen selection. While Snipmark has keyboard focus, `C` / `Enter` copies, `S` saves and `Esc` exits the entire capture. The live region passes mouse input to the app underneath. Capture stops at 32,767 pixels on either edge or 67,108,864 pixels. Live capture requires Wayland's `ext-image-copy-capture-v1` protocol.
+Click **×** to return to the frozen selection. Press `C` / `Enter` to copy, `S` to save, `P` to pin or `Esc` to exit. Oversized pins fit the monitor without changing the original pixels.
+
+Press **Edit** (`E`) to finish scrolling and annotate the image. Scroll to pan, hold `Shift` to scroll sideways, or drag with the middle button. `Ctrl` + wheel zooms around the pointer. Use `[` / `]` to resize tools. Copy, save and pin always use the full image, including marks outside the current view.
+
+The live region passes mouse input to the app underneath. Capture stops at 32,767 pixels on either edge or 67,108,864 pixels. Live capture requires Wayland's `ext-image-copy-capture-v1` protocol.
 
 <details>
 <summary>Editing and alternate shortcuts</summary>

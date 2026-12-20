@@ -5,6 +5,7 @@
 
 #include "document.h"
 
+#include <QImage>
 #include <QQuickPaintedItem>
 #include <QtQml/qqmlregistration.h>
 
@@ -35,4 +36,27 @@ private:
   Document *m_document = nullptr;
   QRectF m_screenRect;
   bool m_draft = false;
+};
+
+// Paint only a screen-sized surface even when the canvas exceeds GPU texture limits.
+class CanvasViewport : public QQuickPaintedItem {
+  Q_OBJECT
+  QML_ELEMENT
+  Q_PROPERTY(Document *annotations MEMBER m_document)
+  Q_PROPERTY(QImage image MEMBER m_image NOTIFY imageChanged)
+  Q_PROPERTY(QRectF targetRect MEMBER m_target NOTIFY targetRectChanged)
+
+public:
+  using QQuickPaintedItem::QQuickPaintedItem;
+  void componentComplete() override;
+  void paint(QPainter *painter) override;
+
+signals:
+  void imageChanged();
+  void targetRectChanged();
+
+private:
+  Document *m_document = nullptr;
+  QImage m_image;
+  QRectF m_target;
 };

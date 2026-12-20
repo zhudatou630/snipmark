@@ -59,7 +59,7 @@ target_include_directories(snipmark_core PUBLIC
 target_link_libraries(snipmark_core PUBLIC Qt6::Gui PkgConfig::WAYLAND_CLIENT)
 
 set(qml_files
-    qml/Overlay.qml qml/AnnotationToolbar.qml
+    qml/Overlay.qml qml/AnnotationToolbar.qml qml/ScrollEditor.qml
     qml/SelectionResizeHandle.qml qml/PinOverlay.qml qml/Countdown.qml
 )
 foreach(file IN LISTS qml_files)

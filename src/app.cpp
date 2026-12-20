@@ -230,6 +230,7 @@ void App::becomeIdle(int exitCode) {
   // Clearing the status must not reveal what an export hid.
   m_hiddenForExport.clear();
   m_scroll.cancel();
+  m_exporter.clearCanvas();
   m_document.saveSettings();
   m_document.reset();
   m_capture.clear();
@@ -244,7 +245,8 @@ void App::pin(const QImage &image, const QRectF &rect) {
     m_exporter.finishPin(false);
     return;
   }
-  const bool added = m_pins.add(image, rect) >= 0;
+  const bool longImage = m_scroll.active() || m_exporter.canvasScreen() >= 0;
+  const bool added = m_pins.add(image, rect, longImage) >= 0;
   // Retry: the socket may have been taken at start by a process now gone.
   if (added && !m_requests)
     listenForCaptures();

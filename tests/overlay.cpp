@@ -159,8 +159,16 @@ private slots:
     QVERIFY(QTest::qWaitForWindowExposed(&view));
     drag(view, {100, 100}, {700, 400});
     const QRectF original = overlay.document.selection();
-    QTest::keyClick(&view, Qt::Key_L);
+    QQuickView other(view.engine(), nullptr);
+    other.setInitialProperties({{"screenIndex", 1}, {"screenRect", QRectF(1000, 0, 1000, 700)}});
+    other.setSource(view.source());
+    other.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&other));
+    QTest::keyClick(&other, Qt::Key_L);
     QVERIFY2(overlay.scroll.active(), qPrintable(overlay.exporter.status()));
+    // Offscreen Qt has no compositor to honour the exclusive keyboard request.
+    view.requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
     auto *layer = LayerShellQt::Window::get(&view);
     QCOMPARE(layer->keyboardInteractivity(),
              LayerShellQt::Window::KeyboardInteractivityExclusive);
@@ -189,7 +197,10 @@ private slots:
     overlay.document.addText(200, 200, QStringLiteral("test"));
     QTest::keyClick(&view, Qt::Key_L);
     QVERIFY(!overlay.scroll.active());
-    QVERIFY(!overlay.exporter.status().isEmpty());
+    auto *status = view.rootObject()->findChild<QQuickItem *>("statusPanel");
+    QVERIFY(status && status->isVisible());
+    QVERIFY(overlay.exporter.status().isEmpty());
+    QTRY_VERIFY(!status->isVisible());
     QCOMPARE(overlay.document.annotationCount(), 1);
   }
 
@@ -223,6 +234,61 @@ private slots:
     QTest::keyClick(&view, Qt::Key_C);
     QTRY_COMPARE(done.count(), 2);
     QVERIFY(!QImage(clipboard.fileName()).isNull());
+  }
+
+  void editScrolledCanvas() {
+    Overlay overlay;
+    overlay.load();
+    auto &view = overlay.view;
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    QImage page(1200, 4000, QImage::Format_RGB32);
+    page.fill(Qt::white);
+    const QRectF placement(50, 80, 600, 2000);
+    overlay.exporter.startCanvas(page, placement, 0);
+    auto *sheet = view.rootObject()->findChild<QQuickItem *>("canvasSheet");
+    QVERIFY(sheet && sheet->isVisible());
+    QCOMPARE(sheet->size(), placement.size());
+    QCOMPARE(overlay.exporter.renderedImage(), page);
+    QTest::keyClick(&view, Qt::Key_L);
+    QVERIFY(!overlay.scroll.active());
+    const auto wheel = [&](int delta, Qt::KeyboardModifiers mods) {
+      QWheelEvent event({500, 300}, {500, 300}, {}, {0, delta}, Qt::NoButton,
+                        mods, Qt::NoScrollPhase, false);
+      QGuiApplication::sendEvent(&view, &event);
+    };
+    wheel(-120, Qt::NoModifier);
+    QVERIFY(sheet->y() < 0);
+    wheel(120, Qt::ControlModifier);
+    QVERIFY(sheet->scale() > 1);
+    QCOMPARE(overlay.document.canvasZoom(), sheet->scale());
+    const QPointF center = sheet->mapFromScene({500, 300});
+    QTest::keyClick(&view, Qt::Key_G);
+    drag(view, {450, 250}, {550, 350});
+    QCOMPARE(overlay.document.annotationCount(), 1);
+    const QImage marked = overlay.exporter.renderedImage();
+    QCOMPARE(marked.size(), page.size());
+    QVERIFY(marked.pixelColor((center * 2).toPoint()) != QColor(Qt::white));
+    QCOMPARE(marked.pixelColor(50, 50), QColor(Qt::white));
+    QTRY_COMPARE(view.grabWindow().pixelColor(500, 300), marked.pixelColor((center * 2).toPoint()));
+    QSignalSpy pin(&overlay.exporter, &Exporter::pinRequested);
+    QTest::keyClick(&view, Qt::Key_P);
+    QCOMPARE(pin.count(), 1);
+    QCOMPARE(pin.first()[0].value<QImage>(), marked);
+    QCOMPARE(pin.first()[1].toRectF(), placement);
+    QTest::keyClick(&view, Qt::Key_Z);
+    QCOMPARE(overlay.exporter.renderedImage(), page);
+    // The global sheet must never cut a selection hole into another screen.
+    view.rootObject()->setProperty("screenIndex", 1);
+    QCOMPARE(view.rootObject()->property("holeRight").toReal(), 0.0);
+    QVERIFY(!sheet->isVisible());
+    view.rootObject()->setProperty("screenIndex", 0);
+    QCOMPARE(overlay.document.canvasZoom(), 1.0);
+    overlay.exporter.clearCanvas();
+    overlay.document.reset(overlay.capture.screens());
+    QVERIFY(!sheet->isVisible());
+    drag(view, {100, 100}, {700, 400});
+    QCOMPARE(overlay.document.selection(), QRectF(100, 100, 600, 300));
   }
 
   void previewMatchesExport() {

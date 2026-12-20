@@ -62,6 +62,10 @@ TestCase {
         property int copyCount: 0
         property int saveCount: 0
         property int cancelCount: 0
+        property int editCount: 0
+        function edit() { editCount++ }
+        property int pinCount: 0
+        function pin() { pinCount++ }
         function copy() { copyCount++ }
         function save() { saveCount++ }
         function cancel() { cancelCount++ }
@@ -79,6 +83,7 @@ TestCase {
         property color selected: "#dde2e8"
         property color selectedText: "#26313d"
         property int radius: 0
+        property real hoverAlpha: 0.08
     }
     // Stands in for the overlay's drawing area beneath the toolbar.
     MouseArea {
@@ -350,13 +355,15 @@ TestCase {
         })
         const status = visualItem(t, "scrollStatus")
         const preview = visualItem(t, "scrollPreview")
+        const panel = visualItem(t, "scrollPanel")
+        const bottom = panel.y + panel.height
         verify(!status.visible)
-        compare(preview.height, 360)
+        compare(preview.height, 120)
         scrollMock.status = "Scroll back slowly"
         verify(status.visible)
-        verify(preview.height < 360)
+        compare(panel.y + panel.height, bottom)
         scrollMock.status = ""
-        compare(preview.height, 360)
+        compare(preview.height, 120)
         const copy = visualItem(t, "scroll_copy")
         const cancel = visualItem(t, "scroll_cancel")
         waitForRendering(t)
@@ -369,17 +376,35 @@ TestCase {
         mouseClick(cancel, cancel.width / 2, cancel.height / 2)
         compare(scrollMock.copyCount, 0)
         compare(scrollMock.cancelCount, 1)
+        scrollMock.imageWidth = 920
+        scrollMock.imageHeight = 300
+        scrollMock.ready = true
+        verify(preview.width > 160)
+        compare(preview.height, Math.round(preview.width * 300 / 920))
+        compare(panel.y + panel.height, bottom)
         scrollMock.imageWidth = 400
         scrollMock.imageHeight = 1800
-        scrollMock.ready = true
+        compare(preview.height, 360)
+        compare(panel.y + panel.height, bottom)
+        scrollMock.status = "Scroll back slowly"
+        verify(preview.height < 360)
+        scrollMock.status = ""
+        waitForRendering(t)
         compare(visualItem(t, "scrollSize").text, "400 × 1800")
         mouseClick(copy, copy.width / 2, copy.height / 2)
         const save = visualItem(t, "scroll_save")
         const mainCopy = visualItem(toolbar, "tool_copy")
         const mainSave = visualItem(toolbar, "tool_save")
-        compare(save.x - cancel.x, mainCopy.x - mainSave.x)
+        const pin = visualItem(t, "scroll_pin")
+        const edit = visualItem(t, "scroll_edit")
+        compare(edit.x - cancel.x, mainCopy.x - mainSave.x)
+        compare(pin.x - edit.x, mainCopy.x - mainSave.x)
+        mouseClick(edit, edit.width / 2, edit.height / 2)
+        compare(scrollMock.editCount, 1)
+        compare(save.x - pin.x, mainCopy.x - mainSave.x)
+        mouseClick(pin, pin.width / 2, pin.height / 2)
+        compare(scrollMock.pinCount, 1)
         compare(copy.x - save.x, mainCopy.x - mainSave.x)
-        const panel = visualItem(t, "scrollPanel")
         const bar = visualItem(toolbar, "toolbar")
         compare(panel.height - copy.mapToItem(panel, 0, copy.height).y,
                 bar.height - mainCopy.mapToItem(bar, 0, mainCopy.height).y)

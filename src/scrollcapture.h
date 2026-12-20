@@ -35,12 +35,15 @@ public:
   int imageHeight() const { return m_size.height(); }
   int revision() const { return m_revision; }
   QString status() const { return m_status; }
-  Q_INVOKABLE void start(QQuickWindow *window, bool panelFits);
+  Q_INVOKABLE QString start(QQuickWindow *window, bool panelFits);
   Q_INVOKABLE void cancel();
-  Q_INVOKABLE void copy() { finish(false); }
-  Q_INVOKABLE void save() { finish(true); }
+  Q_INVOKABLE void copy();
+  Q_INVOKABLE void save();
+  Q_INVOKABLE void pin();
+  Q_INVOKABLE void edit();
 
 signals:
+  void startRequested(int screenIndex);
   void activeChanged();
   void previewChanged();
   void statusChanged();
@@ -49,7 +52,8 @@ private:
   struct Session;
   void run(const QString &name, const QRectF &region, const QSizeF &size,
            Session *session);
-  void finish(bool save);
+  QImage finish();
+  QRectF imageRect(const QImage &image) const;
   void setStatus(const QString &message);
   std::unique_ptr<Session> m_session;
   const Capture *m_capture;

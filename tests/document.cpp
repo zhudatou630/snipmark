@@ -47,6 +47,138 @@ private slots:
     QCOMPARE(document.toolbarScreen(), 0);
   }
 
+  void canvasKeepsItsSelection() {
+    Document document;
+    start(document);
+    document.setTool(QStringLiteral("rect"));
+    drag(document, {110, 110}, {150, 150});
+    document.startCanvas({300, 1000});
+    const QRectF canvas(0, 0, 300, 1000);
+    QVERIFY(document.selected());
+    QCOMPARE(document.selection(), canvas);
+    QCOMPARE(document.tool(), QStringLiteral("select"));
+    QCOMPARE(document.annotationCount(), 0);
+    QVERIFY(!document.canUndo());
+    QCOMPARE(document.toolbarScreen(), 0);
+
+    // Neither handles, edges, the inside, the outside nor keys move it.
+    drag(document, {300, 1000}, {200, 800});
+    drag(document, {2, 500}, {50, 500});
+    drag(document, {150, 500}, {200, 600});
+    drag(document, {500, 1200}, {600, 1300});
+    document.adjustSelectionEdge(Qt::Key_Down, true);
+    QCOMPARE(document.selection(), canvas);
+    QVERIFY(document.stepBack());
+    QVERIFY(document.selected());
+
+    // A mark at the edge draws, moves, resizes and undoes as usual.
+    document.setTool(QStringLiteral("rect"));
+    drag(document, {0, 0}, {40, 40});
+    QCOMPARE(document.annotationCount(), 1);
+    document.setTool(QStringLiteral("select"));
+    drag(document, {40, 40}, {60, 50});
+    QCOMPARE(document.annotations()[0].end, QPointF(60, 50));
+    drag(document, {0, 25}, {10, 25});
+    QCOMPARE(document.annotations()[0].start, QPointF(10, 0));
+    QCOMPARE(document.selection(), canvas);
+    document.undo();
+    QCOMPARE(document.annotations()[0].start, QPointF(0, 0));
+    document.redo();
+    document.addText(100, 900, QStringLiteral("hi"));
+    QCOMPARE(document.annotationCount(), 2);
+
+    // Right clicks deselect the mark, then never drop the canvas.
+    QVERIFY(document.stepBack());
+    QCOMPARE(document.selectedMark(), -1);
+    QVERIFY(document.stepBack());
+    QCOMPARE(document.annotationCount(), 2);
+    QCOMPARE(document.selection(), canvas);
+    for (int i = 0; i < 4; ++i)
+      document.undo();
+    QCOMPARE(document.annotationCount(), 0);
+    QVERIFY(document.stepBack());
+    QCOMPARE(document.selection(), canvas);
+
+    // reset() returns to picking a region.
+    document.reset({m_left, m_right}, {m_window});
+    QVERIFY(!document.selected());
+    QVERIFY(!document.stepBack());
+    start(document);
+    drag(document, {150, 140}, {160, 140});
+    QCOMPARE(document.selection(), QRectF(110, 100, 100, 80));
+  }
+
+  void canvasToleranceFollowsTheZoom() {
+    Document document;
+    QSignalSpy zoomed(&document, &Document::canvasZoomChanged);
+    document.setCanvasZoom(0);
+    document.setCanvasZoom(qQNaN());
+    QCOMPARE(document.canvasZoom(), 1.0);
+    QCOMPARE(zoomed.count(), 0);
+
+    document.startCanvas({2000, 20000});
+    document.setCanvasZoom(0.1);
+    QCOMPARE(zoomed.count(), 1);
+    document.setTool(QStringLiteral("rect"));
+    // 3 screen pixels is a click, 10 a drag.
+    drag(document, {100, 100}, {130, 100});
+    QCOMPARE(document.annotationCount(), 0);
+    drag(document, {100, 100}, {500, 500});
+    QCOMPARE(document.annotationCount(), 1);
+    // Marks keep their size; only the slack grows.
+    QCOMPARE(document.annotations()[0].size, 3.0);
+
+    // A handle within 8 and a stroke within 6 screen pixels take hold.
+    QVERIFY(document.markUnder(0, 570, 570));
+    QVERIFY(!document.markUnder(0, 590, 590));
+    document.setTool(QStringLiteral("select"));
+    document.pointerMove(0, 570, 570);
+    QCOMPARE(document.cursorShape(), int(Qt::SizeFDiagCursor));
+    QVERIFY(document.stepBack());
+    QVERIFY(document.markUnder(0, 45, 300));
+    QVERIFY(!document.markUnder(0, 30, 300));
+    QVERIFY(!document.markUnder(0, 300, 300));
+
+    // A tiny marker gets slack zoomed out, none at 1x.
+    document.setTool(QStringLiteral("marker"));
+    drag(document, {1000, 1000}, {1000, 1000});
+    QCOMPARE(document.annotationCount(), 2);
+    QVERIFY(document.markUnder(0, 1035, 1000));
+    document.setCanvasZoom(1);
+    QVERIFY(!document.markUnder(0, 1035, 1000));
+    QVERIFY(document.markUnder(0, 1010, 1000));
+
+    // At 4x the slack shrinks to screen pixels too, never below the stroke.
+    document.setCanvasZoom(4);
+    QVERIFY(document.markUnder(0, 98, 300));
+    QVERIFY(!document.markUnder(0, 96, 300));
+    QVERIFY(document.markUnder(0, 1010, 1000));
+    QVERIFY(!document.markUnder(0, 1014, 1000));
+    document.setTool(QStringLiteral("select"));
+    QVERIFY(document.stepBack());
+    // 2 canvas pixels is 8 on screen: a drag that moves the rect.
+    drag(document, {100, 300}, {102, 300});
+    QCOMPARE(document.annotations()[0].start, QPointF(102, 100));
+    // A polyline's close clicks are bends once 2 screen pixels apart.
+    document.setTool(QStringLiteral("arrow"));
+    drag(document, {1500, 5000}, {1500, 5000});
+    drag(document, {1501, 5000}, {1501, 5000});
+    drag(document, {1501.2, 5000}, {1501.2, 5000});
+    QVERIFY(document.finishPolyline());
+    QCOMPARE(document.annotations().last().start, QPointF(1500, 5000));
+    QCOMPARE(document.annotations().last().end, QPointF(1501, 5000));
+
+    // A region picked on the desktop ignores the zoom.
+    start(document);
+    QCOMPARE(document.canvasZoom(), 4.0);
+    document.setTool(QStringLiteral("rect"));
+    drag(document, {120, 120}, {123, 120});
+    QCOMPARE(document.annotationCount(), 0);
+    drag(document, {120, 120}, {160, 160});
+    QVERIFY(document.markUnder(0, 115, 130));
+    QVERIFY(!document.markUnder(0, 113, 130));
+  }
+
   void sizeLabelShowsOnOneScreen() {
     Document document;
     document.reset({m_left, m_right}, {m_window});

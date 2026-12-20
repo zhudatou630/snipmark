@@ -10,6 +10,7 @@
 #include <QQuickImageProvider>
 #include <QQuickItem>
 #include <QScreen>
+#include <QtMath>
 #include <algorithm>
 
 namespace {
@@ -17,8 +18,20 @@ class PinImageProvider final : public QQuickImageProvider {
 public:
   explicit PinImageProvider(PinnedImages *images)
       : QQuickImageProvider(QQuickImageProvider::Image), m_images(images) {}
+  // "<pin>/<x>/<y>/<w>/<h>/<scale>" asks for a tile shrunk by scale, so no
+  // texture exceeds the GPU limit or holds far more than is displayed.
   QImage requestImage(const QString &id, QSize *size, const QSize &) override {
-    const QImage image = m_images->image(id.toInt());
+    const QStringList parts = id.split(u'/');
+    QImage image = m_images->image(parts.value(0).toInt());
+    if (parts.size() == 6) {
+      image = image.copy(parts[1].toInt(), parts[2].toInt(), parts[3].toInt(),
+                         parts[4].toInt());
+      const qreal scale = parts[5].toDouble();
+      if (scale > 0 && scale < 1)
+        image = image.scaled(qCeil(image.width() * scale),
+                             qCeil(image.height() * scale),
+                             Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
     if (size)
       *size = image.size();
     return image;

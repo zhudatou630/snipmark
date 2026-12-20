@@ -42,6 +42,9 @@ class Document final : public QObject {
   Q_PROPERTY(qreal sizeMaximum READ sizeMaximum NOTIFY sizesChanged)
   Q_PROPERTY(int arrowStyle READ arrowStyle NOTIFY arrowStyleChanged)
   Q_PROPERTY(int toolbarScreen READ toolbarScreen NOTIFY selectionChanged)
+  // Screen pixels per canvas pixel, so a canvas keeps its drag threshold and
+  // hit tolerances in screen pixels; regions picked on the desktop ignore it.
+  Q_PROPERTY(qreal canvasZoom READ canvasZoom WRITE setCanvasZoom NOTIFY canvasZoomChanged)
 
 public:
   explicit Document(QObject *parent = nullptr);
@@ -51,6 +54,10 @@ public:
   // hover can pick besides whole screens.
   void reset(const QVector<QRectF> &screens = {},
              const QVector<QRectF> &windows = {});
+  // Starts over on one canvas of this size, screen 0 at (0, 0), wholly
+  // selected for good: no gesture or key changes or drops the selection,
+  // until reset().
+  void startCanvas(const QSizeF &size);
   QRectF selection() const { return m_selection; }
   QRectF hovered() const { return m_hovered; }
   bool selected() const { return m_selected; }
@@ -78,6 +85,9 @@ public:
   bool drawing() const { return m_drag == Drag::Draw || m_drag == Drag::Polyline; }
   QPointF pointer() const { return m_pointer; }
   int toolbarScreen() const;
+  qreal canvasZoom() const { return m_canvasZoom; }
+  // Ignores zooms that are not positive and finite.
+  void setCanvasZoom(qreal zoom);
   // The screen that shows rect's size: the one with its top-left corner, else
   // the one it covers most.
   Q_INVOKABLE int labelScreen(const QRectF &rect) const;
@@ -131,6 +141,7 @@ signals:
   void cursorShapeChanged();
   void sizesChanged();
   void arrowStyleChanged();
+  void canvasZoomChanged();
   // A size just set by adjustSize(), for the overlay to show.
   void sizeAdjusted(qreal size);
 
@@ -171,6 +182,8 @@ private:
   // The tool whose sizes size() follows: the selected mark's, else the current.
   QString sizeTool() const;
   bool sizingMark() const { return m_selectedMark >= 0 && m_drag == Drag::None; }
+  // One screen pixel in document coordinates.
+  qreal screenPixel() const { return m_canvas ? 1 / m_canvasZoom : 1; }
 
   QVector<QRectF> m_screens;
   QVector<QRectF> m_windows;
@@ -181,6 +194,8 @@ private:
   QPointF m_pointer{-1e9, -1e9};
   Drag m_drag = Drag::None;
   bool m_selected = false;
+  bool m_canvas = false;
+  qreal m_canvasZoom = 1;
   bool m_moved = false;
   int m_resizeEdges = 0;
   QString m_tool = QStringLiteral("select");

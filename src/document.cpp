@@ -85,8 +85,9 @@ qreal distanceToSegment(const QPointF &p, const QPointF &a, const QPointF &b) {
 
 // Whether p touches the mark: strokes within a few pixels of their line, so a
 // new mark can still start inside a box; filled marks anywhere they cover.
-bool touches(const Annotation &mark, const QPointF &p) {
-  const qreal reach = std::max(6.0, Renderer::size(mark) / 2 + 3);
+// pixel is one screen pixel, so the slack stays the same at any zoom.
+bool touches(const Annotation &mark, const QPointF &p, qreal pixel) {
+  const qreal reach = std::max(6 * pixel, Renderer::size(mark) / 2 + 3 * pixel);
   const QRectF box = QRectF(mark.start, mark.end).normalized();
   switch (mark.type) {
   case Annotation::Rect:
@@ -119,8 +120,11 @@ bool touches(const Annotation &mark, const QPointF &p) {
   }
   case Annotation::Text:
   case Annotation::Redact:
-  case Annotation::Marker:
-    return Renderer::extent(mark).contains(p);
+  case Annotation::Marker: {
+    // Zoomed out, tiny filled marks get slack; at 1x and in, none, as before.
+    const qreal slack = std::max(0.0, 3 * (pixel - 1));
+    return Renderer::extent(mark).adjusted(-slack, -slack, slack, slack).contains(p);
+  }
   }
   return false;
 }
@@ -187,6 +191,7 @@ Document::~Document() { saveSettings(); }
 void Document::reset(const QVector<QRectF> &screens,
                      const QVector<QRectF> &windows) {
   cancelPointerAction();
+  m_canvas = false;
   m_screens = screens;
   m_windows = windows;
   m_annotations.clear();
@@ -205,6 +210,17 @@ void Document::reset(const QVector<QRectF> &screens,
   emit selectedChanged();
   emit toolChanged();
   emit annotationsChanged();
+  updateCursor();
+}
+
+void Document::startCanvas(const QSizeF &size) {
+  const QRectF canvas(QPointF(0, 0), size);
+  reset({canvas});
+  m_canvas = true;
+  m_selection = canvas;
+  m_selected = true;
+  emit selectionChanged();
+  emit selectedChanged();
   updateCursor();
 }
 
@@ -253,6 +269,14 @@ void Document::setHovered(const QRectF &rect) {
 }
 
 int Document::toolbarScreen() const { return overlapScreen(m_selection); }
+
+void Document::setCanvasZoom(qreal zoom) {
+  if (!std::isfinite(zoom) || zoom <= 0 || m_canvasZoom == zoom)
+    return;
+  m_canvasZoom = zoom;
+  emit canvasZoomChanged();
+  updateCursor();
+}
 
 int Document::labelScreen(const QRectF &rect) const {
   for (int i = 0; i < m_screens.size(); ++i)
@@ -335,7 +359,7 @@ void Document::saveSettings() {
 }
 
 void Document::adjustSelectionEdge(int key, bool shrink) {
-  if (!m_selected || m_tool != QStringLiteral("select") ||
+  if (m_canvas || !m_selected || m_tool != QStringLiteral("select") ||
       m_selection.isEmpty() || m_screens.isEmpty())
     return;
 
@@ -386,7 +410,7 @@ void Document::pointerMove(int screenIndex, qreal x, qreal y) {
     emit draftChanged();
     return;
   }
-  if (QLineF(m_press, point).length() > 4)
+  if (QLineF(m_press, point).length() > 4 * screenPixel())
     m_moved = true;
   if (m_drag == Drag::Select) {
     if (m_moved)
@@ -468,7 +492,8 @@ void Document::pointerPress(int screenIndex, qreal x, qreal y) {
     return;
   }
   if (m_selected && m_tool == QStringLiteral("select")) {
-    m_resizeEdges = resizeHandleAt(m_selection, point);
+    // A canvas has no selection handles, so marks near its edges stay grabbable.
+    m_resizeEdges = m_canvas ? 0 : resizeHandleAt(m_selection, point);
     if (m_resizeEdges) {
       m_initialSelection = m_selection;
       m_drag = Drag::Resize;
@@ -478,6 +503,8 @@ void Document::pointerPress(int screenIndex, qreal x, qreal y) {
     if (grabMark(point))
       return;
   }
+  if (m_canvas)
+    return;
   const qreal edge = 7;
   if (m_selected && m_selection.adjusted(-edge, -edge, edge, edge).contains(point)) {
     m_initialSelection = m_selection;
@@ -526,7 +553,7 @@ bool Document::stepBack() {
       dropSelection();
   } else if (m_selectedMark >= 0) {
     setSelectedMark(-1);
-  } else if (m_selected && m_annotations.isEmpty()) {
+  } else if (m_selected && !m_canvas && m_annotations.isEmpty()) {
     dropSelection();
     setHovered(candidateAt(m_pointer));
   } else if (!m_selected) {
@@ -702,7 +729,7 @@ int Document::markAt(const QPointF &point) const {
   for (const bool redactions : {false, true})
     for (qsizetype i = m_annotations.size() - 1; i >= 0; --i)
       if ((m_annotations[i].type == Annotation::Redact) == redactions &&
-          touches(m_annotations[i], p))
+          touches(m_annotations[i], p, screenPixel()))
         return int(i);
   return -1;
 }
@@ -712,7 +739,7 @@ int Document::markHandleAt(const QPointF &point) const {
     return 0;
   const Annotation &mark = m_annotations[m_selectedMark];
   const QPointF p = point - m_offset;
-  constexpr qreal reach = 8;
+  const qreal reach = 8 * screenPixel();
   switch (mark.type) {
   case Annotation::Rect:
   case Annotation::Ellipse:
@@ -862,7 +889,7 @@ bool Document::finishPolyline() {
   // and repeated clicks on one spot, as a double-click makes, count once.
   QVector<QPointF> line{m_draft->start};
   for (const QPointF &bend : std::as_const(m_draft->points))
-    if (QLineF(line.last(), bend).length() >= 2)
+    if (QLineF(line.last(), bend).length() >= 2 * screenPixel())
       line.append(bend);
   Annotation arrow = *m_draft;
   m_draft.reset();

@@ -10,12 +10,13 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QPainter>
 #include <QProcess>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTextStream>
 
-Exporter::Exporter(const Capture *capture, const Document *document,
+Exporter::Exporter(const Capture *capture, Document *document,
                    QObject *parent)
     : QObject(parent), m_capture(capture), m_document(document) {}
 
@@ -29,9 +30,36 @@ void Exporter::setStatus(const QString &message) {
   emit statusChanged();
 }
 
+void Exporter::startCanvas(const QImage &image, const QRectF &rect, int screen) {
+  m_canvas = image;
+  m_canvasRect = rect;
+  m_canvasScreen = screen;
+  m_document->startCanvas(rect.size());
+  emit canvasChanged();
+}
+
+void Exporter::clearCanvas() {
+  if (m_canvas.isNull())
+    return;
+  m_canvas = {};
+  m_canvasScreen = -1;
+  emit canvasChanged();
+}
+
 QImage Exporter::renderedImage() const {
   if (!m_document->selected())
     return {};
+  if (!m_canvas.isNull()) {
+    if (!m_document->annotationCount())
+      return m_canvas;
+    QImage result = m_canvas.copy();
+    if (result.isNull())
+      return {};
+    QPainter painter(&result);
+    painter.scale(result.width() / m_canvasRect.width(), result.height() / m_canvasRect.height());
+    Renderer::paint(painter, m_document->annotations(), {});
+    return result;
+  }
   return Renderer::render(m_document->selection(), m_capture->monitors(),
                           m_document->annotations(),
                           m_document->annotationOffset());
@@ -169,9 +197,12 @@ void Exporter::saveImage(const QImage &image) {
 void Exporter::pin() {
   if (m_exporting || m_document->drawing())
     return;
-  const QImage image = renderedImage();
+  pinImage(renderedImage(), m_canvas.isNull() ? m_document->selection() : m_canvasRect);
+}
+
+void Exporter::pinImage(const QImage &image, const QRectF &rect) {
   if (!image.isNull())
-    emit pinRequested(image, m_document->selection());
+    emit pinRequested(image, rect);
 }
 
 void Exporter::finishPin(bool success) {

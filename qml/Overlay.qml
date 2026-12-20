@@ -11,7 +11,8 @@ Item {
     property int screenIndex: -1
     property rect screenRect: Qt.rect(0, 0, 0, 0)
 
-    readonly property var activeRect: document.selection.width > 0
+    readonly property var activeRect: canvasOpen ? Qt.rect(0, 0, 0, 0)
+                                      : document.selection.width > 0
                                       ? document.selection : document.hovered
     readonly property bool captureReady: screenImage.status === Image.Ready
     readonly property real textLineHeight: textMetrics.lineSpacing
@@ -25,6 +26,11 @@ Item {
     readonly property real holeBottom: activeRect.height > 0 ? Math.max(0, Math.min(height, localY + activeRect.height + scrollGap)) : 0
     readonly property var scroll: scrollCapture
     readonly property bool scrolling: scroll.active
+    readonly property bool canvasOpen: exporter.canvasScreen >= 0
+    readonly property bool editing: canvasOpen && exporter.canvasScreen === screenIndex
+    readonly property int inputScreen: editing ? 0 : screenIndex
+    readonly property point inputOrigin: editing ? Qt.point(0, 0) : Qt.point(screenRect.x, screenRect.y)
+    onEditingChanged: if (editing) resetForCapture()
     onScrollingChanged: if (scrolling) sizeIndicator.visible = false
     readonly property bool scrollHere: scrolling && scroll.screenIndex === screenIndex
     // The selection lies on this monitor and the scroll panel fits outside it.
@@ -48,7 +54,7 @@ Item {
     // laptop's seat reports one pointer typed as a touchpad, mice included,
     // which WheelHandler's default of mice alone would decline.
     WheelHandler {
-        enabled: document.selected && !root.scrolling
+        enabled: document.selected && !root.scrolling && !root.canvasOpen
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: event => {
             root.wheelRemainder += event.angleDelta.y
@@ -61,8 +67,8 @@ Item {
     }
 
     function copySelectionAt(localX, localY) {
-        const x = screenRect.x + localX
-        const y = screenRect.y + localY
+        const x = inputOrigin.x + localX
+        const y = inputOrigin.y + localY
         const selection = document.selection
         if (!document.selected ||
             x <= selection.x || y <= selection.y ||
@@ -86,6 +92,7 @@ Item {
         // Otherwise a double-click copy could undo the next capture's edit.
         picker.lastMarkerClickAdded = false
         wheelRemainder = 0
+        scrollHint.stop()
         annotationToolbar.closePopups()
         root.forceActiveFocus()
     }
@@ -108,7 +115,10 @@ Item {
             const modifiers = event.modifiers & ~Qt.KeypadModifier
             if (event.isAutoRepeat || (modifiers !== Qt.NoModifier && modifiers !== Qt.ControlModifier))
                 return
-            if (event.key === Qt.Key_S) root.scroll.save()
+            if (modifiers === Qt.NoModifier && event.key === Qt.Key_E) root.scroll.edit()
+            else if ((modifiers === Qt.NoModifier && event.key === Qt.Key_P) ||
+                (modifiers === Qt.ControlModifier && event.key === Qt.Key_T)) root.scroll.pin()
+            else if (event.key === Qt.Key_S) root.scroll.save()
             else if (event.key === Qt.Key_C || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                 root.scroll.copy()
             return
@@ -148,7 +158,7 @@ Item {
 
     Rectangle {
         objectName: "selectionBorder"
-        visible: root.activeRect.width > 0 && root.activeRect.height > 0 && !root.scrolling
+        visible: root.activeRect.width > 0 && root.activeRect.height > 0 && !root.scrolling && !root.canvasOpen
         x: root.localX
         y: root.localY
         width: root.activeRect.width
@@ -173,13 +183,13 @@ Item {
 
     AnnotationLayer {
         objectName: "marks"
-        visible: !root.scrolling
+        visible: !root.scrolling && !root.canvasOpen
         annotations: document
         screenRect: root.screenRect
     }
     AnnotationLayer {
         objectName: "draftMarks"
-        visible: !root.scrolling
+        visible: !root.scrolling && !root.canvasOpen
         annotations: document
         screenRect: root.screenRect
         draft: true
@@ -203,19 +213,33 @@ Item {
             z: 6
             x: root.localX + document.selection.width * modelData.horizontal - width / 2
             y: root.localY + document.selection.height * modelData.vertical - height / 2
-            visible: document.selected && document.tool === "select" && !root.scrolling
+            visible: document.selected && document.tool === "select" && !root.scrolling && !root.canvasOpen
         }
+    }
+
+    Rectangle {
+        visible: root.canvasOpen
+        anchors.fill: parent
+        color: theme.background
+        opacity: root.editing ? 1 : 0.6
+    }
+    ScrollEditor {
+        id: canvasEditor
+        visible: root.editing
+        width: root.width
+        height: root.height - annotationToolbar.barHeight - 16
     }
 
     MouseArea {
         id: picker
+        parent: root.editing ? canvasEditor.sheet : root
         property bool lastMarkerClickAdded: false
         anchors.fill: parent
-        enabled: !root.scrolling
+        enabled: !root.scrolling && (!root.canvasOpen || root.editing)
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: document.cursorShape
-        onPositionChanged: mouse => document.pointerMove(screenIndex, mouse.x, mouse.y)
+        onPositionChanged: mouse => document.pointerMove(root.inputScreen, mouse.x, mouse.y)
         onPressed: mouse => {
             if (mouse.button === Qt.RightButton) {
                 // Right-click backs out one level and never loses a mark: it
@@ -229,9 +253,9 @@ Item {
             root.forceActiveFocus()
             // A press on a mark moves it, even with the text tool.
             if (document.selected && document.tool === "text" &&
-                !document.markUnder(screenIndex, mouse.x, mouse.y)) {
-                let gx = screenRect.x + mouse.x
-                let gy = screenRect.y + mouse.y
+                !document.markUnder(root.inputScreen, mouse.x, mouse.y)) {
+                let gx = root.inputOrigin.x + mouse.x
+                let gy = root.inputOrigin.y + mouse.y
                 let rect = document.selection
                 if (gx >= rect.x && gy >= rect.y && gx <= rect.x + rect.width && gy <= rect.y + rect.height) {
                     root.textX = mouse.x
@@ -242,12 +266,12 @@ Item {
                 }
                 return
             }
-            document.pointerPress(screenIndex, mouse.x, mouse.y)
+            document.pointerPress(root.inputScreen, mouse.x, mouse.y)
         }
         onReleased: mouse => {
             const wasMarker = document.tool === "marker"
             const before = document.annotationCount
-            document.pointerRelease(screenIndex, mouse.x, mouse.y)
+            document.pointerRelease(root.inputScreen, mouse.x, mouse.y)
             lastMarkerClickAdded = wasMarker && document.annotationCount > before
         }
         onDoubleClicked: mouse => {
@@ -264,20 +288,21 @@ Item {
 
     Item {
         id: editor
+        parent: picker.parent
         objectName: "textEditor"
         visible: false
         readonly property real inset: 6
-        x: Math.max(0, Math.min(root.textX - inset, root.width - width))
+        x: Math.max(0, Math.min(root.textX - inset, parent.width - width))
         y: Math.max(0, Math.min(root.textY - root.textLineHeight / 2 - inset,
-                                 root.height - height))
+                                 parent.height - height))
         z: 5
         width: Math.max(120, textInput.contentWidth + inset * 2)
         height: Math.max(1, textInput.lineCount) * root.textLineHeight + inset * 2
         function commitText() {
             if (!visible) return
             let value = textInput.text
-            let textStartX = screenRect.x + x + inset
-            let textStartY = screenRect.y + y + inset + root.textLineHeight / 2
+            let textStartX = root.inputOrigin.x + x + inset
+            let textStartY = root.inputOrigin.y + y + inset + root.textLineHeight / 2
             visible = false
             if (value.trim().length > 0)
                 document.addText(textStartX, textStartY, value)
@@ -352,7 +377,7 @@ Item {
     Rectangle {
         objectName: "selectionDimensions"
         visible: root.activeRect.width > 0 && root.activeRect.height > 0 && !root.scrolling &&
-                 document.labelScreen(root.activeRect) === root.screenIndex
+                 !root.canvasOpen && document.labelScreen(root.activeRect) === root.screenIndex
         x: Math.max(8, Math.min(root.localX, root.width - width - 8))
         y: Math.max(8, Math.min(root.localY - height - 5, root.height - height - 8))
         width: dimensions.contentWidth + 20
@@ -453,15 +478,32 @@ Item {
         objectName: "annotationToolbar"
         anchors.fill: parent
         z: 10
-        toolbarVisible: document.selected && document.toolbarScreen === root.screenIndex &&
-                        !root.scrolling
+        editingCanvas: root.canvasOpen
+        toolbarVisible: root.canvasOpen ? root.editing : document.selected &&
+                        document.toolbarScreen === root.screenIndex && !root.scrolling
         scroll: root.scroll
         scrollPanelVisible: root.scrollHere
         selectionRect: Qt.rect(root.localX, root.localY,
                                document.selection.width, document.selection.height)
         onCommitRequested: if (editor.visible) editor.commitText()
         onFocusRequested: root.forceActiveFocus()
-        onScrollRequested: root.scroll.start(root.Window.window, root.scrollPanelFits)
+        onScrollRequested: root.scroll.startRequested(document.toolbarScreen)
+    }
+
+    // Keyboard focus can be on a different monitor than the selection.
+    Connections {
+        target: root.scroll
+        function onStartRequested(index) {
+            if (index !== root.screenIndex || !root.Window.window.visible) return
+            scrollHint.message = root.scroll.start(root.Window.window, root.scrollPanelFits)
+            if (scrollHint.message) scrollHint.restart()
+            else scrollHint.stop()
+        }
+    }
+    Timer {
+        id: scrollHint
+        property string message
+        interval: 2500
     }
 
     // Shows a size the wheel or [ ] just set, beside the pointer.
@@ -471,8 +513,9 @@ Item {
         property real value: 0
         visible: false
         z: 15
-        x: Math.min(picker.mouseX + 18, root.width - width - 4)
-        y: Math.min(picker.mouseY + 18, root.height - height - 4)
+        readonly property point pointer: picker.mapToItem(root, picker.mouseX, picker.mouseY)
+        x: Math.min(pointer.x + 18, root.width - width - 4)
+        y: Math.min(pointer.y + 18, root.height - height - 4)
         width: sizeLabel.implicitWidth + 16
         height: 22
         radius: theme.radius
@@ -506,7 +549,7 @@ Item {
 
     Rectangle {
         objectName: "statusPanel"
-        visible: exporter.status.length > 0 && !root.scrolling
+        visible: statusText.text.length > 0 && !root.scrolling
         z: 20
         anchors.horizontalCenter: parent.horizontalCenter
         y: 8
@@ -519,7 +562,7 @@ Item {
             objectName: "statusText"
             anchors.centerIn: parent
             width: parent.width - 24
-            text: exporter.status
+            text: scrollHint.running ? scrollHint.message : exporter.status
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             horizontalAlignment: Qt.application.layoutDirection === Qt.RightToLeft

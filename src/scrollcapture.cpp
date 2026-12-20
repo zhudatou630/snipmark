@@ -74,35 +74,26 @@ void ScrollCapture::setStatus(const QString &message) {
   emit statusChanged();
 }
 
-void ScrollCapture::start(QQuickWindow *window, bool panelFits) {
+QString ScrollCapture::start(QQuickWindow *window, bool panelFits) {
   if (active() || !window || !m_document->selected() || m_exporter->exporting())
-    return;
-  if (m_document->annotationCount() || m_document->drawing() ||
-      m_document->adjustingSelection()) {
-    m_exporter->setStatus(m_document->adjustingSelection()
-                              ? QStringLiteral("Release the mouse first.")
-                              : QStringLiteral("Scroll before annotating."));
-    return;
-  }
+    return {};
+  if (m_document->adjustingSelection())
+    return QStringLiteral("Release the mouse first.");
+  if (m_document->annotationCount() || m_document->drawing())
+    return QStringLiteral("Scroll before annotating.");
   const int index = m_document->toolbarScreen();
   if (index < 0 || index >= m_capture->monitors().size())
-    return;
+    return {};
   const auto &monitor = m_capture->monitors()[index];
   const QRectF selection = m_document->selection();
   if (!monitor.geometry.contains(selection) ||
-      monitor.screen != window->screen()) {
-    m_exporter->setStatus(QStringLiteral("Select within one monitor."));
-    return;
-  }
+      monitor.screen != window->screen())
+    return QStringLiteral("Select within one monitor.");
   if (std::min(selection.width(), selection.height()) < 64 ||
-      std::max(selection.width(), selection.height()) < 128) {
-    m_exporter->setStatus(QStringLiteral("Minimum: 64 × 128 or 128 × 64"));
-    return;
-  }
-  if (!panelFits) {
-    m_exporter->setStatus(QStringLiteral("Leave room for the preview."));
-    return;
-  }
+      std::max(selection.width(), selection.height()) < 128)
+    return QStringLiteral("Minimum: 64 × 128 or 128 × 64");
+  if (!panelFits)
+    return QStringLiteral("Leave room for the preview.");
   m_exporter->clearStatus();
   m_session = std::make_unique<Session>();
   Session *session = m_session.get();
@@ -130,6 +121,7 @@ void ScrollCapture::start(QQuickWindow *window, bool panelFits) {
       },
       Qt::SingleShotConnection);
   window->update();
+  return {};
 }
 
 void ScrollCapture::run(const QString &name, const QRectF &region,
@@ -153,7 +145,7 @@ void ScrollCapture::run(const QString &name, const QRectF &region,
           report({});
         } else if (result == ScrollStitch::Result::Added) {
           const QSize dimensions = session->stitch.size();
-          const QImage preview = session->stitch.preview(160, 360);
+          const QImage preview = session->stitch.preview(360, 360);
           QMetaObject::invokeMethod(session,
                                     [this, session, dimensions, preview] {
                                       if (session->stop)
@@ -188,17 +180,38 @@ void ScrollCapture::cancel() {
   emit previewChanged();
 }
 
-void ScrollCapture::finish(bool save) {
+QImage ScrollCapture::finish() {
   if (!ready() || m_exporter->exporting())
-    return;
+    return {};
   m_session->halt();
   const QImage image = m_session->stitch.image();
-  if (image.isNull()) {
+  if (image.isNull())
     setStatus(QStringLiteral("Cannot assemble the long image."));
+  return image;
+}
+
+QRectF ScrollCapture::imageRect(const QImage &image) const {
+  const auto &monitor = m_capture->monitors()[m_documentIndex];
+  const qreal scale = monitor.image.width() / monitor.geometry.width();
+  return QRectF(m_document->selection().topLeft(), QSizeF(image.size()) / scale);
+}
+
+void ScrollCapture::copy() { m_exporter->copyImage(finish()); }
+
+void ScrollCapture::save() { m_exporter->saveImage(finish()); }
+
+void ScrollCapture::edit() {
+  const QImage image = finish();
+  if (image.isNull())
     return;
-  }
-  if (save)
-    m_exporter->saveImage(image);
-  else
-    m_exporter->copyImage(image);
+  const QRectF rect = imageRect(image);
+  const int screen = screenIndex();
+  cancel();
+  m_exporter->startCanvas(image, rect, screen);
+}
+
+void ScrollCapture::pin() {
+  const QImage image = finish();
+  if (!image.isNull())
+    m_exporter->pinImage(image, imageRect(image));
 }

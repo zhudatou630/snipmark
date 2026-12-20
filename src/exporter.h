@@ -19,18 +19,24 @@ class Document;
 class Exporter final : public QObject {
   Q_OBJECT
   Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+  Q_PROPERTY(int canvasScreen READ canvasScreen NOTIFY canvasChanged)
+  Q_PROPERTY(QImage canvas READ canvas NOTIFY canvasChanged)
 
 public:
-  Exporter(const Capture *capture, const Document *document,
+  Exporter(const Capture *capture, Document *document,
            QObject *parent = nullptr);
   ~Exporter() override;
   QString status() const { return m_status; }
   bool exporting() const { return m_exporting; }
   QImage renderedImage() const;
+  void startCanvas(const QImage &image, const QRectF &rect, int screen);
+  void clearCanvas();
+  int canvasScreen() const { return m_canvasScreen; }
+  QImage canvas() const { return m_canvas; }
   void clearStatus() { setStatus({}); }
-  void setStatus(const QString &message);
   void copyImage(const QImage &image);
   void saveImage(const QImage &image);
+  void pinImage(const QImage &image, const QRectF &rect);
 
   Q_INVOKABLE void copy();
   Q_INVOKABLE void save();
@@ -44,17 +50,22 @@ public:
 
 signals:
   void statusChanged();
+  void canvasChanged();
   void exportingChanged();
   void done();
   void pinRequested(const QImage &image, const QRectF &rect);
 
 private:
+  void setStatus(const QString &message);
   // Runs job off the GUI thread; job returns an error message or nothing.
   void exportInBackground(std::function<QString()> job);
   void finishExport(const QString &error);
 
   const Capture *m_capture;
-  const Document *m_document;
+  Document *m_document;
+  QImage m_canvas;
+  QRectF m_canvasRect;
+  int m_canvasScreen = -1;
   QString m_status;
   bool m_exporting = false;
   QPointer<QThread> m_exportThread;

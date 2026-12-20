@@ -21,7 +21,8 @@ public:
     IdRole = Qt::UserRole + 1,
     RectRole,
     SourceRole,
-    OrderRole
+    OrderRole,
+    SizeRole
   };
   explicit PinnedImages(QObject *parent = nullptr);
   ~PinnedImages() override;
@@ -30,19 +31,26 @@ public:
   QHash<int, QByteArray> roleNames() const override;
   int count() const { return m_images.size(); }
   int draggingId() const { return m_draggingId; }
-  int add(const QImage &image, const QRectF &rect);
+  // A pin reaching past the desktop, or any pin when fitToMonitor is set, is
+  // fitted into the output holding its top-left corner; the image keeps
+  // every original pixel.
+  int add(const QImage &image, const QRectF &rect, bool fitToMonitor = false);
   QImage image(int id) const;
   QRectF geometry(int id) const;
   void setScreens(const QList<QRectF> &screens);
   QRegion inputRegion(const QRectF &screen) const;
-  static QRectF closeRect(const QRectF &rect);
+  Q_INVOKABLE QRectF controlBounds(QRectF rect, const QRectF &screen) const;
+  Q_INVOKABLE static QRectF closeRect(const QRectF &rect);
+  // Left of the close button or, when the pin is too narrow, below it, or
+  // above it where below would leave the screen.
+  Q_INVOKABLE static QRectF copyRect(const QRectF &rect, const QRectF &screen);
 
   Q_INVOKABLE void close(int id);
   Q_INVOKABLE void beginDrag(int id, const QPointF &point);
   Q_INVOKABLE void moveDrag(const QPointF &point);
   Q_INVOKABLE void endDrag();
   // Scales a pin around a desktop point, between a fifth and five times the
-  // size it was pinned at.
+  // size it was pinned at, or up to its natural size if it was fitted.
   Q_INVOKABLE void zoom(int id, qreal factor, const QPointF &anchor);
   // Writes in the background; copied() reports the outcome from the worker
   // thread, so receivers in other threads get it queued.
@@ -61,6 +69,7 @@ private:
     QRectF rect;
     int order;
     QSizeF pinnedSize;
+    qreal maxScale;
   };
   int rowForId(int id) const;
   QRectF reachable(const QRectF &rect) const;
