@@ -91,7 +91,7 @@ Item {
             return
         }
         if (event.key === Qt.Key_C && event.modifiers === Qt.NoModifier &&
-            !document.selected) {
+            (!document.selected || document.adjustingSelection)) {
             exporter.copyColor()
             event.accepted = true
             return
@@ -329,7 +329,7 @@ Item {
         }
     }
 
-    // Pixel magnifier and color picker, shown until a region is chosen. It
+    // Pixel magnifier and color picker for choosing or adjusting a region. It
     // reuses the capture's texture, so following the pointer costs no CPU.
     Rectangle {
         id: magnifier
@@ -341,7 +341,8 @@ Item {
         readonly property int pixelY: Math.floor(picker.mouseY * imageRatio)
         readonly property string hex: visible
             ? exporter.colorAt(root.screenIndex, picker.mouseX, picker.mouseY) : ""
-        visible: root.captureReady && picker.containsMouse && !document.selected
+        visible: root.captureReady && picker.containsMouse &&
+                 (!document.selected || document.adjustingSelection)
         z: 8
         width: cells * cell + 2
         height: zoom.height + info.height + 3

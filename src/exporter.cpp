@@ -92,7 +92,7 @@ QString Exporter::colorAt(int screenIndex, qreal x, qreal y) const {
 }
 
 void Exporter::copyColor() {
-  if (m_document->selected())
+  if (m_document->selected() && !m_document->adjustingSelection())
     return;
   const auto &monitors = m_capture->monitors();
   const QPointF pointer = m_document->pointer();

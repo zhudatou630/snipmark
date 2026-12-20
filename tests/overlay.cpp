@@ -136,12 +136,46 @@ private slots:
                   "else printf '[]'; fi\n", true));
     QVERIFY(write(m_dir.filePath("grim"),
                   "#!/bin/sh\n/usr/bin/cat \"$TEST_DIR/screen.png\"\n", true));
+    QVERIFY(write(m_dir.filePath("wl-copy"),
+                  "#!/bin/sh\n/usr/bin/cat > \"$TEST_DIR/clipboard\"\n", true));
     qputenv("TEST_DIR", QFile::encodeName(m_dir.path()));
     qputenv("XDG_RUNTIME_DIR", QFile::encodeName(m_dir.path()));
     qputenv("PATH", QFile::encodeName(m_dir.path()) + ":/usr/bin");
     qputenv("XDG_SESSION_TYPE", "wayland");
     qputenv("HYPRLAND_INSTANCE_SIGNATURE", "test");
     qunsetenv("WAYLAND_DISPLAY");
+  }
+
+  void copyColorWhileAdjustingSelection() {
+    Overlay overlay;
+    overlay.load();
+    auto &view = overlay.view;
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    auto *lens = view.rootObject()->findChild<QQuickItem *>("magnifier");
+    QVERIFY(lens);
+    drag(view, {100, 100}, {700, 400});
+    QVERIFY(!lens->isVisible());
+    drag(view, {300, 200}, {350, 230}, false);
+    QVERIFY(lens->isVisible());
+    QCOMPARE(lens->property("hex").toString(), overlay.exporter.colorAt(0, 350, 230));
+    QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, {350, 230});
+    QVERIFY(!lens->isVisible());
+
+    drag(view, {750, 430}, {800, 480}, false);
+    QVERIFY(lens->isVisible());
+    QSignalSpy done(&overlay.exporter, &Exporter::done);
+    QTest::keyClick(&view, Qt::Key_C);
+    QTRY_COMPARE(done.count(), 1);
+    QFile clipboard(m_dir.filePath("clipboard"));
+    QVERIFY(clipboard.open(QIODevice::ReadOnly));
+    QCOMPARE(clipboard.readAll(), overlay.exporter.colorAt(0, 800, 480).toUtf8());
+    clipboard.close();
+    QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, {800, 480});
+    QVERIFY(!lens->isVisible());
+    QTest::keyClick(&view, Qt::Key_C);
+    QTRY_COMPARE(done.count(), 2);
+    QVERIFY(!QImage(clipboard.fileName()).isNull());
   }
 
   void previewMatchesExport() {

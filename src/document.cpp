@@ -441,6 +441,7 @@ void Document::pointerMove(int screenIndex, qreal x, qreal y) {
 
 void Document::pointerPress(int screenIndex, qreal x, qreal y) {
   const QPointF point = globalPoint(screenIndex, x, y);
+  m_pointer = point;
   m_press = point;
   m_moved = false;
   // Each click of a polyline adds a bend, even over another mark.
@@ -471,6 +472,7 @@ void Document::pointerPress(int screenIndex, qreal x, qreal y) {
     if (m_resizeEdges) {
       m_initialSelection = m_selection;
       m_drag = Drag::Resize;
+      emit adjustingSelectionChanged();
       return;
     }
     if (grabMark(point))
@@ -491,6 +493,7 @@ void Document::pointerPress(int screenIndex, qreal x, qreal y) {
     m_drag = m_resizeEdges ? Drag::Resize : Drag::Move;
     if (m_drag == Drag::Move)
       m_initialOffset = m_offset;
+    emit adjustingSelectionChanged();
     return;
   }
   // A new selection starts over, history included.
@@ -579,7 +582,8 @@ void Document::pointerRelease(int screenIndex, qreal x, qreal y) {
     m_draft.reset();
     emit draftChanged();
   }
-  if (m_moved && (m_drag == Drag::Move || m_drag == Drag::Resize))
+  const bool adjusted = adjustingSelection();
+  if (m_moved && adjusted)
     clearRedo();
   if (m_moved && (m_drag == Drag::MarkMove || m_drag == Drag::MarkResize)) {
     m_undo.append(m_marksBeforeDrag);
@@ -589,6 +593,8 @@ void Document::pointerRelease(int screenIndex, qreal x, qreal y) {
   }
   m_marksBeforeDrag.clear();
   m_drag = Drag::None;
+  if (adjusted)
+    emit adjustingSelectionChanged();
   updateCursor();
 }
 
@@ -598,7 +604,10 @@ void Document::cancelPointerAction() {
     emit annotationsChanged();
   }
   m_marksBeforeDrag.clear();
+  const bool adjusted = adjustingSelection();
   m_drag = Drag::None;
+  if (adjusted)
+    emit adjustingSelectionChanged();
   m_resizeEdges = 0;
   if (m_draft) {
     m_draft.reset();

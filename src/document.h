@@ -22,6 +22,7 @@ class Document final : public QObject {
   Q_PROPERTY(QRectF selection READ selection NOTIFY selectionChanged)
   Q_PROPERTY(QRectF hovered READ hovered NOTIFY hoveredChanged)
   Q_PROPERTY(bool selected READ selected NOTIFY selectedChanged)
+  Q_PROPERTY(bool adjustingSelection READ adjustingSelection NOTIFY adjustingSelectionChanged)
   Q_PROPERTY(QString tool READ tool WRITE setTool NOTIFY toolChanged)
   Q_PROPERTY(QString annotationColor READ annotationColor WRITE
                  setAnnotationColor NOTIFY annotationColorChanged)
@@ -53,6 +54,7 @@ public:
   QRectF selection() const { return m_selection; }
   QRectF hovered() const { return m_hovered; }
   bool selected() const { return m_selected; }
+  bool adjustingSelection() const { return m_drag == Drag::Move || m_drag == Drag::Resize; }
   QString tool() const { return m_tool; }
   QString annotationColor() const { return m_annotationColor; }
   const QVector<Annotation> &annotations() const { return m_annotations; }
@@ -120,6 +122,7 @@ signals:
   void selectionChanged();
   void hoveredChanged();
   void selectedChanged();
+  void adjustingSelectionChanged();
   void toolChanged();
   void annotationColorChanged();
   void annotationsChanged();

@@ -51,7 +51,7 @@ To skip the overlay fade-in, add `hl.layer_rule({ match = { namespace = "^snipma
 
 ## Shortcuts
 
-Click to select a window or monitor, or drag to select a region. Before selecting, press `C` to copy the magnified pixel's `#RRGGBB` color and exit.
+Click to select a window or monitor, or drag to select a region. Before selecting or while dragging the selection to move or resize it, press `C` to copy the magnified pixel's `#RRGGBB` color and exit.
 
 | Key | Action |
 | --- | --- |
