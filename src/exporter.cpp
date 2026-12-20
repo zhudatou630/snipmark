@@ -66,7 +66,10 @@ void Exporter::copy() {
   // would drop it, which for a redaction leaks what the user meant to hide.
   if (m_document->drawing())
     return;
-  const auto image = renderedImage();
+  copyImage(renderedImage());
+}
+
+void Exporter::copyImage(const QImage &image) {
   if (image.isNull())
     return;
   exportInBackground([image] {
@@ -114,7 +117,10 @@ void Exporter::copyColor() {
 void Exporter::save() {
   if (m_document->drawing())
     return;
-  const auto image = renderedImage();
+  saveImage(renderedImage());
+}
+
+void Exporter::saveImage(const QImage &image) {
   if (image.isNull())
     return;
   QString directory = qEnvironmentVariable("OMARCHY_SCREENSHOT_DIR");

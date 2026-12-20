@@ -7,6 +7,7 @@
 #include "ext-image-copy-capture-v1-client-protocol.h"
 
 #include <QDeadlineTimer>
+#include <QRect>
 #include <QtGlobal>
 
 #include <wayland-client.h>
@@ -42,6 +43,40 @@ struct Capture {
   uint32_t transform = WL_OUTPUT_TRANSFORM_NORMAL;
 };
 
+void releaseBuffer(Capture *capture) {
+  if (capture->buffer)
+    wl_buffer_destroy(capture->buffer);
+  if (capture->pixels != MAP_FAILED)
+    munmap(capture->pixels, capture->size);
+  capture->buffer = nullptr;
+  capture->pixels = MAP_FAILED;
+}
+
+// Maps a shm buffer of the capture's size and format; false on failure.
+bool allocateBuffer(Capture *capture) {
+  const int stride = capture->width * 4;
+  capture->size = size_t(stride) * size_t(capture->height);
+  const int fd = memfd_create("snipmark", MFD_CLOEXEC);
+  if (fd < 0 || ftruncate(fd, off_t(capture->size)) != 0) {
+    if (fd >= 0)
+      close(fd);
+    return false;
+  }
+  capture->pixels = mmap(nullptr, capture->size, PROT_READ | PROT_WRITE,
+                         MAP_SHARED, fd, 0);
+  if (capture->pixels == MAP_FAILED) {
+    close(fd);
+    return false;
+  }
+  wl_shm_pool *pool = wl_shm_create_pool(capture->shm, fd, int(capture->size));
+  capture->buffer = wl_shm_pool_create_buffer(
+      pool, 0, capture->width, capture->height, stride,
+      capture->xrgb ? WL_SHM_FORMAT_XRGB8888 : WL_SHM_FORMAT_ARGB8888);
+  wl_shm_pool_destroy(pool);
+  close(fd);
+  return true;
+}
+
 struct Connection {
   wl_display *display = nullptr;
   wl_registry *registry = nullptr;
@@ -61,10 +96,7 @@ struct Connection {
         ext_image_copy_capture_session_v1_destroy(capture->session);
       if (capture->source)
         ext_image_capture_source_v1_destroy(capture->source);
-      if (capture->buffer)
-        wl_buffer_destroy(capture->buffer);
-      if (capture->pixels != MAP_FAILED)
-        munmap(capture->pixels, capture->size);
+      releaseBuffer(capture.get());
     }
     for (const auto &output : outputs)
       wl_output_release(output->output);
@@ -182,29 +214,10 @@ void sessionDone(void *data, ext_image_copy_capture_session_v1 *session) {
     capture->finished = true;
     return;
   }
-  const int stride = capture->width * 4;
-  capture->size = size_t(stride) * size_t(capture->height);
-  const int fd = memfd_create("snipmark", MFD_CLOEXEC);
-  if (fd < 0 || ftruncate(fd, off_t(capture->size)) != 0) {
-    if (fd >= 0)
-      close(fd);
+  if (!allocateBuffer(capture)) {
     capture->finished = true;
     return;
   }
-  capture->pixels = mmap(nullptr, capture->size, PROT_READ | PROT_WRITE,
-                         MAP_SHARED, fd, 0);
-  if (capture->pixels == MAP_FAILED) {
-    close(fd);
-    capture->finished = true;
-    return;
-  }
-  wl_shm_pool *pool = wl_shm_create_pool(capture->shm, fd, int(capture->size));
-  capture->buffer = wl_shm_pool_create_buffer(
-      pool, 0, capture->width, capture->height, stride,
-      capture->xrgb ? WL_SHM_FORMAT_XRGB8888 : WL_SHM_FORMAT_ARGB8888);
-  wl_shm_pool_destroy(pool);
-  close(fd);
-
   capture->frame = ext_image_copy_capture_session_v1_create_frame(session);
   ext_image_copy_capture_frame_v1_add_listener(capture->frame, &frameListener,
                                                capture);
@@ -228,28 +241,121 @@ bool allFinished(const Connection &connection) {
   return true;
 }
 
+// Waits up to timeoutMs for events and dispatches them; false once the
+// connection is broken.
+bool dispatchFor(wl_display *display, int timeoutMs) {
+  while (wl_display_prepare_read(display) != 0)
+    if (wl_display_dispatch_pending(display) < 0)
+      return false;
+  wl_display_flush(display);
+  pollfd descriptor{wl_display_get_fd(display), POLLIN, 0};
+  const int ready = poll(&descriptor, 1, timeoutMs);
+  if (ready <= 0) {
+    wl_display_cancel_read(display);
+    return ready == 0 || errno == EINTR;
+  }
+  return wl_display_read_events(display) >= 0 &&
+         wl_display_dispatch_pending(display) >= 0;
+}
+
 void dispatchUntilFinished(Connection &connection, int timeoutMs) {
   const QDeadlineTimer deadline(timeoutMs);
-  wl_display *display = connection.display;
-  while (!allFinished(connection)) {
-    while (wl_display_prepare_read(display) != 0)
-      if (wl_display_dispatch_pending(display) < 0)
-        return;
-    wl_display_flush(display);
-    pollfd descriptor{wl_display_get_fd(display), POLLIN, 0};
-    const int ready =
-        poll(&descriptor, 1, int(qMax<qint64>(0, deadline.remainingTime())));
-    if (ready <= 0) {
-      wl_display_cancel_read(display);
-      if (ready < 0 && errno == EINTR)
-        continue;
+  while (!allFinished(connection) && !deadline.hasExpired())
+    if (!dispatchFor(connection.display,
+                     int(qMax<qint64>(0, deadline.remainingTime()))))
       return;
-    }
-    if (wl_display_read_events(display) < 0 ||
-        wl_display_dispatch_pending(display) < 0)
-      return;
-  }
 }
+
+// Binds the globals and learns output names; false if capture is impossible.
+bool connectGlobals(Connection &connection) {
+  connection.display = wl_display_connect(nullptr);
+  if (!connection.display)
+    return false;
+  connection.registry = wl_display_get_registry(connection.display);
+  wl_registry_add_listener(connection.registry, &registryListener,
+                           &connection);
+  // The first roundtrip binds globals; the second delivers output names.
+  return wl_display_roundtrip(connection.display) >= 0 && connection.shm &&
+         connection.sources && connection.copier &&
+         wl_display_roundtrip(connection.display) >= 0;
+}
+
+// Session and frame state of streamRegion(); the Capture owns the objects.
+struct Stream {
+  Capture *capture = nullptr;
+  // Constraints being announced, and the last complete batch.
+  int offeredWidth = 0;
+  int offeredHeight = 0;
+  bool offeredXrgb = false;
+  bool offeredArgb = false;
+  int width = 0;
+  int height = 0;
+  bool xrgb = false;
+  bool argb = false;
+  bool constrained = false;
+  // The frame in flight.
+  QRect crop;
+  bool sawDamage = false;
+  bool damaged = false;
+  bool ready = false;
+  bool failed = false;
+  uint32_t failure = 0;
+  uint32_t transform = WL_OUTPUT_TRANSFORM_NORMAL;
+};
+
+void streamBufferSize(void *data, ext_image_copy_capture_session_v1 *,
+                      uint32_t width, uint32_t height) {
+  auto *stream = static_cast<Stream *>(data);
+  stream->offeredWidth = int(width);
+  stream->offeredHeight = int(height);
+}
+void streamShmFormat(void *data, ext_image_copy_capture_session_v1 *,
+                     uint32_t format) {
+  auto *stream = static_cast<Stream *>(data);
+  if (format == WL_SHM_FORMAT_XRGB8888)
+    stream->offeredXrgb = true;
+  else if (format == WL_SHM_FORMAT_ARGB8888)
+    stream->offeredArgb = true;
+}
+void streamDone(void *data, ext_image_copy_capture_session_v1 *) {
+  auto *stream = static_cast<Stream *>(data);
+  stream->width = stream->offeredWidth;
+  stream->height = stream->offeredHeight;
+  stream->xrgb = stream->offeredXrgb;
+  stream->argb = stream->offeredArgb;
+  stream->offeredXrgb = stream->offeredArgb = false;
+  stream->constrained = true;
+}
+void streamStopped(void *data, ext_image_copy_capture_session_v1 *) {
+  static_cast<Stream *>(data)->capture->finished = true;
+}
+const ext_image_copy_capture_session_v1_listener streamSessionListener = {
+    streamBufferSize, streamShmFormat, sessionDmabufDevice,
+    sessionDmabufFormat, streamDone, streamStopped};
+
+void streamTransform(void *data, ext_image_copy_capture_frame_v1 *,
+                     uint32_t transform) {
+  static_cast<Stream *>(data)->transform = transform;
+}
+void streamDamage(void *data, ext_image_copy_capture_frame_v1 *, int32_t x,
+                  int32_t y, int32_t width, int32_t height) {
+  auto *stream = static_cast<Stream *>(data);
+  stream->sawDamage = true;
+  if (QRect(x, y, width, height).intersects(stream->crop))
+    stream->damaged = true;
+}
+void streamReady(void *data, ext_image_copy_capture_frame_v1 *) {
+  static_cast<Stream *>(data)->ready = true;
+}
+void streamFailed(void *data, ext_image_copy_capture_frame_v1 *,
+                  uint32_t reason) {
+  auto *stream = static_cast<Stream *>(data);
+  stream->failed = true;
+  stream->failure = reason;
+}
+const ext_image_copy_capture_frame_v1_listener streamFrameListener = {
+    streamTransform, streamDamage, framePresentationTime, streamReady,
+    streamFailed};
 } // namespace
 
 QList<QImage> captureOutputs(const QStringList &names, int timeoutMs) {
@@ -257,16 +363,7 @@ QList<QImage> captureOutputs(const QStringList &names, int timeoutMs) {
 #if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
   // XRGB8888 shares QImage::Format_RGB32's layout only on little-endian hosts.
   Connection connection;
-  connection.display = wl_display_connect(nullptr);
-  if (!connection.display)
-    return images;
-  connection.registry = wl_display_get_registry(connection.display);
-  wl_registry_add_listener(connection.registry, &registryListener,
-                           &connection);
-  // The first roundtrip binds globals; the second delivers output names.
-  if (wl_display_roundtrip(connection.display) < 0 || !connection.shm ||
-      !connection.sources || !connection.copier ||
-      wl_display_roundtrip(connection.display) < 0)
+  if (!connectGlobals(connection))
     return images;
 
   connection.captures.resize(names.size());
@@ -322,4 +419,142 @@ QList<QImage> captureOutputs(const QStringList &names, int timeoutMs) {
   Q_UNUSED(timeoutMs)
 #endif
   return images;
+}
+
+QString streamRegion(const QString &outputName, const QRectF &relativeRegion,
+                     const QSizeF &logicalOutputSize,
+                     const std::atomic_bool &stop,
+                     const std::function<bool(const QImage &)> &consume) {
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+  // Each poll is this short so a static output, which yields no frames,
+  // still notices stop promptly.
+  constexpr int stopCheckMs = 20;
+  // shortcut: one shm buffer copied by the CPU caps copies near 30 fps,
+  // switch to dmabuf if full-output copies ever cost too much.
+  constexpr int frameIntervalMs = 33;
+  if (logicalOutputSize.isEmpty() || relativeRegion.isEmpty())
+    return QStringLiteral("The capture region is empty.");
+  Connection connection;
+  if (!connectGlobals(connection))
+    return QStringLiteral("The compositor cannot copy outputs.");
+  wl_output *output = nullptr;
+  for (const auto &candidate : connection.outputs)
+    if (candidate->name == outputName)
+      output = candidate->output;
+  if (!output || outputName.isEmpty())
+    return QStringLiteral("Cannot find monitor %1.").arg(outputName);
+
+  connection.captures.push_back(std::make_unique<Capture>());
+  Capture *capture = connection.captures.back().get();
+  capture->shm = connection.shm;
+  Stream stream;
+  stream.capture = capture;
+  capture->source = ext_output_image_capture_source_manager_v1_create_source(
+      connection.sources, output);
+  // Options 0: no paint_cursors, so the pointer stays out of the frame.
+  capture->session = ext_image_copy_capture_manager_v1_create_session(
+      connection.copier, capture->source, 0);
+  ext_image_copy_capture_session_v1_add_listener(
+      capture->session, &streamSessionListener, &stream);
+
+  // A fresh buffer's first frame is delivered whatever its damage says.
+  bool fresh = true;
+  QDeadlineTimer next(0);
+  while (!stop) {
+    if (capture->finished)
+      return QStringLiteral("The compositor stopped copying monitor %1.")
+          .arg(outputName);
+    if (!capture->frame && stream.constrained && next.hasExpired()) {
+      if (!capture->buffer || capture->width != stream.width ||
+          capture->height != stream.height || capture->xrgb != stream.xrgb ||
+          capture->argb != stream.argb) {
+        releaseBuffer(capture);
+        if ((!stream.xrgb && !stream.argb) || stream.width <= 0 ||
+            stream.height <= 0)
+          return QStringLiteral("Monitor %1 offers no usable pixel format.")
+              .arg(outputName);
+        capture->width = stream.width;
+        capture->height = stream.height;
+        capture->xrgb = stream.xrgb;
+        capture->argb = stream.argb;
+        if (!allocateBuffer(capture))
+          return QStringLiteral("Cannot allocate a capture buffer.");
+        const qreal sx = capture->width / logicalOutputSize.width();
+        const qreal sy = capture->height / logicalOutputSize.height();
+        // The inset keeps float noise from adding a row or column of pixels.
+        stream.crop = QRectF(relativeRegion.x() * sx, relativeRegion.y() * sy,
+                             relativeRegion.width() * sx,
+                             relativeRegion.height() * sy)
+                          .adjusted(1e-3, 1e-3, -1e-3, -1e-3)
+                          .toAlignedRect()
+                          .intersected(QRect(0, 0, capture->width,
+                                             capture->height));
+        if (stream.crop.isEmpty())
+          return QStringLiteral("The capture region lies outside monitor %1.")
+              .arg(outputName);
+        fresh = true;
+      }
+      stream.sawDamage = stream.damaged = stream.ready = stream.failed = false;
+      capture->frame = ext_image_copy_capture_session_v1_create_frame(
+          capture->session);
+      ext_image_copy_capture_frame_v1_add_listener(
+          capture->frame, &streamFrameListener, &stream);
+      ext_image_copy_capture_frame_v1_attach_buffer(capture->frame,
+                                                    capture->buffer);
+      // Only the selection must be current; the compositor adds its damage.
+      ext_image_copy_capture_frame_v1_damage_buffer(
+          capture->frame, stream.crop.x(), stream.crop.y(),
+          stream.crop.width(), stream.crop.height());
+      ext_image_copy_capture_frame_v1_capture(capture->frame);
+      next = QDeadlineTimer(frameIntervalMs);
+    }
+    if (!dispatchFor(connection.display, stopCheckMs))
+      return QStringLiteral("Lost the connection to the compositor.");
+    if (!capture->frame || (!stream.ready && !stream.failed))
+      continue;
+    ext_image_copy_capture_frame_v1_destroy(capture->frame);
+    capture->frame = nullptr;
+    if (stream.failed) {
+      // A mode change fails the frame and announces new constraints.
+      if (stream.failure ==
+          EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS) {
+        releaseBuffer(capture);
+        continue;
+      }
+      return QStringLiteral("Copying monitor %1 failed.").arg(outputName);
+    }
+    // shortcut: rotated or flipped buffers are refused, map the crop
+    // through the transform if such monitors must be streamed.
+    if (stream.transform != WL_OUTPUT_TRANSFORM_NORMAL)
+      return QStringLiteral("Cannot stream rotated or flipped monitor %1.")
+          .arg(outputName);
+    // A frame without any damage event is from a compositor that does not
+    // report damage, so it may have changed.
+    if (!fresh && stream.sawDamage && !stream.damaged)
+      continue;
+    fresh = false;
+    QImage image =
+        QImage(static_cast<const uchar *>(capture->pixels), capture->width,
+               capture->height, capture->width * 4, QImage::Format_RGB32)
+            .copy(stream.crop);
+    if (image.isNull())
+      return QStringLiteral("Cannot copy the capture region.");
+    // Opaque like captureOutputs(): the X byte may be zero.
+    for (int y = 0; y < image.height(); ++y) {
+      auto *line = reinterpret_cast<quint32 *>(image.scanLine(y));
+      for (int x = 0; x < image.width(); ++x)
+        line[x] |= 0xff000000u;
+    }
+    if (!consume(image))
+      return {};
+  }
+  return {};
+#else
+  Q_UNUSED(outputName)
+  Q_UNUSED(relativeRegion)
+  Q_UNUSED(logicalOutputSize)
+  Q_UNUSED(stop)
+  Q_UNUSED(consume)
+  return QStringLiteral("Live capture needs a little-endian host.");
+#endif
 }

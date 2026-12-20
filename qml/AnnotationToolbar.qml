@@ -13,8 +13,15 @@ Item {
     property real toolbarTooltipX: 0
     property real toolbarTooltipY: 0
     property bool toolbarTooltipVisible: false
+    property var scroll: null
+    property bool scrollPanelVisible: false
+    readonly property int scrollPanelWidth: 176
+    readonly property int scrollPanelHeight: 422
+    readonly property int scrollPanelGap: 8
+    readonly property int scrollPanelMargin: 8
     signal commitRequested()
     signal focusRequested()
+    signal scrollRequested()
 
     // Grouped: tools, color, history, output; `group` starts a new group
     // after a divider. Icons are the shell's Nerd Font glyphs.
@@ -31,6 +38,7 @@ Item {
         {key: "Z", action: "undo", icon: "\u{F054C}", hint: "Undo", group: true},
         {key: "X", action: "redo", icon: "\u{F044E}", hint: "Redo"},
         {key: "P", action: "pin", icon: "\u{F0931}", hint: "Pin", group: true},
+        {key: "L", action: "scroll", icon: "\u{F084F}", hint: "Scroll"},
         {key: "S", action: "save", icon: "\u{F0120}", hint: "Save"},
         {key: "C", action: "copy", icon: "\u{F018F}", hint: "Copy"}
     ]
@@ -95,6 +103,7 @@ Item {
         case "color": break
         case "undo": document.undo(); break
         case "redo": document.redo(); break
+        case "scroll": root.scrollRequested(); break
         case "copy": case "save": case "pin":
             document.finishPolyline()
             exporter[action]()
@@ -146,6 +155,95 @@ Item {
         return true
     }
 
+    component ToolButton: Item {
+        id: entry
+        required property var modelData
+        property bool forScroll: false
+        function activate() {
+            if (forScroll) {
+                root.hideToolbarTooltip()
+                root.scroll[modelData.action]()
+            } else {
+                root.trigger(modelData.action)
+            }
+        }
+        readonly property bool divided: modelData.group === true
+        readonly property bool selected: document.tool === modelData.action
+        objectName: forScroll ? "scroll_" + modelData.action
+                    : modelData.action === "color" ? "colorButton" : "tool_" + modelData.action
+        enabled: modelData.action === "undo" ? document.canUndo === true
+                 : modelData.action === "redo" ? document.canRedo === true : true
+        readonly property int faceWidth: modelData.action === "color"
+                                         ? root.colorButtonWidth : root.buttonSize
+        width: (divided ? root.groupGap : 0) + faceWidth
+        height: root.buttonSize
+        Accessible.role: Accessible.Button
+        Accessible.name: modelData.hint
+        Accessible.onPressAction: activate()
+
+        Rectangle {
+            visible: entry.divided
+            x: (root.groupGap - width) / 2
+            anchors.verticalCenter: parent.verticalCenter
+            width: 1
+            height: 16
+            color: root.dividerColor
+        }
+        Rectangle {
+            x: entry.divided ? root.groupGap : 0
+            width: entry.faceWidth
+            height: root.buttonSize
+            radius: theme.radius
+            opacity: entry.enabled ? 1 : 0.35
+            color: entry.selected ? theme.selected
+                   : button.containsMouse ? root.toolbarHover : "transparent"
+            // One button for the palette: the color dot and the size,
+            // a dash where the tool has none.
+            Row {
+                visible: entry.modelData.action === "color"
+                anchors.centerIn: parent
+                spacing: 5
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: entry.modelData.icon
+                    color: document.annotationColor
+                    font.family: "monospace"
+                    font.pixelSize: 14
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: document.size > 0 ? Math.round(document.size) : "–"
+                    color: root.toolbarInk
+                    opacity: document.size > 0 ? 1 : 0.5
+                    font.family: "monospace"
+                    font.pixelSize: 13
+                }
+            }
+            Text {
+                visible: entry.modelData.action !== "color"
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: entry.modelData.action === "arrow"
+                      ? root.arrowIcons[document.arrowStyle] || entry.modelData.icon
+                      : entry.modelData.icon
+                font.family: "monospace"
+                font.pixelSize: 16
+                color: entry.selected ? theme.selectedText : root.toolbarInk
+            }
+            MouseArea {
+                id: button
+                anchors.fill: parent
+                hoverEnabled: true
+                onEntered: root.showToolbarTooltip(entry.modelData.hint, button,
+                                                   entry.modelData.key)
+                onExited: root.hideToolbarTooltip()
+                onClicked: entry.activate()
+            }
+        }
+    }
+
     Rectangle {
         id: toolbar
         objectName: "toolbar"
@@ -180,82 +278,109 @@ Item {
             Repeater {
                 id: toolbarRepeater
                 model: root.actions
-                delegate: Item {
-                    id: entry
-                    required property var modelData
-                    readonly property bool divided: modelData.group === true
-                    readonly property bool selected: document.tool === modelData.action
-                    objectName: modelData.action === "color" ? "colorButton" : "tool_" + modelData.action
-                    enabled: modelData.action === "undo" ? document.canUndo === true
-                             : modelData.action === "redo" ? document.canRedo === true : true
-                    readonly property int faceWidth: modelData.action === "color"
-                                                     ? root.colorButtonWidth : root.buttonSize
-                    width: (divided ? root.groupGap : 0) + faceWidth
-                    height: root.buttonSize
-                    Accessible.role: Accessible.Button
-                    Accessible.name: modelData.hint
-                    Accessible.onPressAction: root.trigger(modelData.action)
+                delegate: ToolButton {}
+            }
+        }
+    }
 
-                    Rectangle {
-                        visible: entry.divided
-                        x: (root.groupGap - width) / 2
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 1
-                        height: 16
-                        color: root.dividerColor
-                    }
-                    Rectangle {
-                        x: entry.divided ? root.groupGap : 0
-                        width: entry.faceWidth
-                        height: root.buttonSize
-                        radius: theme.radius
-                        opacity: entry.enabled ? 1 : 0.35
-                        color: entry.selected ? theme.selected
-                               : button.containsMouse ? root.toolbarHover : "transparent"
-                        // One button for the palette: the color dot and the size,
-                        // a dash where the tool has none.
-                        Row {
-                            visible: entry.modelData.action === "color"
-                            anchors.centerIn: parent
-                            spacing: 5
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                textFormat: Text.PlainText
-                                text: entry.modelData.icon
-                                color: document.annotationColor
-                                font.family: "monospace"
-                                font.pixelSize: 14
-                            }
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                textFormat: Text.PlainText
-                                text: document.size > 0 ? Math.round(document.size) : "–"
-                                color: root.toolbarInk
-                                opacity: document.size > 0 ? 1 : 0.5
-                                font.family: "monospace"
-                                font.pixelSize: 13
-                            }
-                        }
-                        Text {
-                            visible: entry.modelData.action !== "color"
-                            anchors.centerIn: parent
-                            textFormat: Text.PlainText
-                            text: entry.modelData.action === "arrow"
-                                  ? root.arrowIcons[document.arrowStyle] || entry.modelData.icon
-                                  : entry.modelData.icon
-                            font.family: "monospace"
-                            font.pixelSize: 16
-                            color: entry.selected ? theme.selectedText : root.toolbarInk
-                        }
-                        MouseArea {
-                            id: button
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onEntered: root.showToolbarTooltip(entry.modelData.hint, button,
-                                                               entry.modelData.key)
-                            onExited: root.hideToolbarTooltip()
-                            onClicked: root.trigger(entry.modelData.action)
-                        }
+    // Right of the selection, else left, below, above; a zero size when none
+    // fits, which the overlay passes to scrollCapture.start() to refuse.
+    readonly property bool scrollPanelFits: scrollPanelRect.width > 0
+    readonly property rect scrollPanelRect: {
+        const s = selectionRect, w = scrollPanelWidth
+        const gap = scrollPanelGap, m = scrollPanelMargin
+        const h = Math.min(scrollPanelHeight, height - 2 * m)
+        const minHeight = 122 // controls plus at least 60 px of preview
+        const sideY = Math.max(m, Math.min(s.y, height - h - m))
+        const flowX = Math.max(m, Math.min(s.x + s.width - w, width - w - m))
+        const tallEnough = h >= minHeight
+        if (tallEnough && width - s.x - s.width >= gap + w + m)
+            return Qt.rect(s.x + s.width + gap, sideY, w, h)
+        if (tallEnough && s.x >= gap + w + m)
+            return Qt.rect(s.x - gap - w, sideY, w, h)
+        const below = height - s.y - s.height - gap - m
+        const above = s.y - gap - m
+        if (width >= w + 2 * m && Math.max(above, below) >= minHeight) {
+            const panelHeight = Math.min(h, Math.max(above, below))
+            const y = below >= above ? s.y + s.height + gap : s.y - gap - panelHeight
+            return Qt.rect(flowX, y, w, panelHeight)
+        }
+        return Qt.rect(width - w - m, m, 0, 0)
+    }
+
+    Rectangle {
+        id: scrollPanel
+        objectName: "scrollPanel"
+        visible: root.scrollPanelVisible && root.scroll !== null
+        onVisibleChanged: if (!visible) root.hideToolbarTooltip()
+        z: 10
+        x: root.scrollPanelRect.x
+        y: root.scrollPanelRect.y
+        width: root.scrollPanelWidth
+        height: root.scrollPanelRect.height
+        radius: theme.radius
+        color: root.panelSurface
+        border.color: root.panelBorder
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+        }
+
+        Column {
+            x: 8
+            y: 8
+            width: 160
+            spacing: 4
+            Rectangle {
+                width: 160
+                height: Math.max(0, scrollPanel.height - 62 - (scrollStatus.visible ? scrollStatus.height + 4 : 0))
+                color: root.alpha(root.toolbarInk, 0.06)
+                Image {
+                    objectName: "scrollPreview"
+                    anchors.fill: parent
+                    fillMode: Image.PreserveAspectFit
+                    horizontalAlignment: Image.AlignHCenter
+                    verticalAlignment: Image.AlignTop
+                    cache: false
+                    source: scrollPanel.visible && root.scroll.ready
+                            ? "image://scroll/preview?" + root.scroll.revision : ""
+                }
+            }
+            Text {
+                objectName: "scrollSize"
+                width: 160
+                height: 14
+                textFormat: Text.PlainText
+                text: scrollPanel.visible && root.scroll.ready
+                      ? root.scroll.imageWidth + " × " + root.scroll.imageHeight : ""
+                color: root.toolbarInk
+                font.family: "monospace"
+                font.pixelSize: 11
+            }
+            Text {
+                id: scrollStatus
+                objectName: "scrollStatus"
+                visible: text.length > 0
+                width: 160
+                clip: true
+                textFormat: Text.PlainText
+                text: scrollPanel.visible ? root.scroll.status : ""
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                color: root.toolbarInk
+                opacity: 0.75
+                font.pixelSize: 11
+            }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                Repeater {
+                    model: [{action: "cancel", icon: "\u{F0156}", hint: "Back to selection"},
+                            ...root.actions.filter(item => item.action === "save" || item.action === "copy")]
+                    delegate: ToolButton {
+                        forScroll: true
+                        enabled: scrollPanel.visible && (modelData.action === "cancel" || root.scroll.ready)
                     }
                 }
             }
@@ -532,11 +657,12 @@ Item {
     Rectangle {
         id: toolbarTooltip
         objectName: "toolbarTooltip"
-        visible: root.toolbarTooltipVisible && toolbar.visible
+        visible: root.toolbarTooltipVisible && (toolbar.visible || scrollPanel.visible)
         z: 30
         width: tooltipRow.width + 20
         height: tooltipRow.height + 12
-        x: Math.max(8, Math.min(root.toolbarTooltipX - width / 2, root.width - width - 8))
+        x: scrollPanel.visible ? scrollPanel.x + (scrollPanel.width - width) / 2
+                               : Math.max(8, Math.min(root.toolbarTooltipX - width / 2, root.width - width - 8))
         y: root.toolbarTooltipY - height - 8 >= 8 ? root.toolbarTooltipY - height - 8
                                                   : root.toolbarTooltipY + 40
         radius: theme.radius

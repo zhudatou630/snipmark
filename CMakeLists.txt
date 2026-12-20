@@ -50,6 +50,7 @@ add_library(snipmark_core STATIC
     src/exporter.cpp src/exporter.h
     src/renderer.cpp src/renderer.h
     src/screencapture.cpp src/screencapture.h
+    src/scrollstitch.cpp src/scrollstitch.h
     src/theme.cpp src/theme.h
     ${protocol_sources}
 )
@@ -68,6 +69,7 @@ endforeach()
 # The windows, the QML and the items it uses; a library for the tests.
 qt_add_library(snipmark_ui STATIC
     src/app.cpp src/app.h
+    src/scrollcapture.cpp src/scrollcapture.h
     src/pinnedimages.cpp src/pinnedimages.h
     src/pinnedwindows.cpp src/pinnedwindows.h
 )
@@ -106,7 +108,7 @@ if(BUILD_TESTING)
     add_dependencies(app-test snipmark)
     target_compile_definitions(app-test PRIVATE SNIPMARK_BIN="$<TARGET_FILE:snipmark>")
 
-    foreach(name IN ITEMS capture document renderer theme)
+    foreach(name IN ITEMS capture document renderer theme scrollstitch)
         qt_add_executable(${name}-test tests/${name}.cpp)
         target_link_libraries(${name}-test PRIVATE snipmark_core Qt6::Test)
         add_test(NAME ${name} COMMAND ${name}-test)

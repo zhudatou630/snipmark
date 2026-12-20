@@ -10,6 +10,7 @@
 #include "instancesocket.h"
 #include "pinnedimages.h"
 #include "pinnedwindows.h"
+#include "scrollcapture.h"
 #include "theme.h"
 
 #include <QQmlEngine>
@@ -45,6 +46,7 @@ private:
   Capture m_capture;
   Document m_document;
   Exporter m_exporter{&m_capture, &m_document};
+  ScrollCapture m_scroll{&m_capture, &m_document, &m_exporter};
   Theme m_theme;
   QQmlEngine m_engine;
   PinnedImages m_pins;

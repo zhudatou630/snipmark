@@ -28,6 +28,9 @@ public:
   bool exporting() const { return m_exporting; }
   QImage renderedImage() const;
   void clearStatus() { setStatus({}); }
+  void setStatus(const QString &message);
+  void copyImage(const QImage &image);
+  void saveImage(const QImage &image);
 
   Q_INVOKABLE void copy();
   Q_INVOKABLE void save();
@@ -46,7 +49,6 @@ signals:
   void pinRequested(const QImage &image, const QRectF &rect);
 
 private:
-  void setStatus(const QString &message);
   // Runs job off the GUI thread; job returns an error message or nothing.
   void exportInBackground(std::function<QString()> job);
   void finishExport(const QString &error);

@@ -74,6 +74,7 @@ App::App() {
   context->setContextProperty(QStringLiteral("capture"), &m_capture);
   context->setContextProperty(QStringLiteral("document"), &m_document);
   context->setContextProperty(QStringLiteral("exporter"), &m_exporter);
+  m_scroll.install(m_engine);
   context->setContextProperty(QStringLiteral("theme"), &m_theme);
   m_engine.addImageProvider(QStringLiteral("captures"),
                             new CaptureImageProvider(&m_capture));
@@ -228,6 +229,7 @@ void App::becomeIdle(int exitCode) {
   m_activeView = nullptr;
   // Clearing the status must not reveal what an export hid.
   m_hiddenForExport.clear();
+  m_scroll.cancel();
   m_document.saveSettings();
   m_document.reset();
   m_capture.clear();

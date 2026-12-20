@@ -51,6 +51,27 @@ TestCase {
         function save() {}
     }
     QtObject {
+        id: scrollMock
+        property bool active: true
+        property bool ready: false
+        property int screenIndex: 0
+        property int imageWidth: 0
+        property int imageHeight: 0
+        property string status: ""
+        property int revision: 0
+        property int copyCount: 0
+        property int saveCount: 0
+        property int cancelCount: 0
+        function copy() { copyCount++ }
+        function save() { saveCount++ }
+        function cancel() { cancelCount++ }
+    }
+    SignalSpy {
+        id: scrollSpy
+        target: toolbar
+        signalName: "scrollRequested"
+    }
+    QtObject {
         id: theme
         property color background: "#ffffff"
         property color foreground: "#26313d"
@@ -104,6 +125,7 @@ TestCase {
         document.redoCount = 0
         document.polylineFinishes = 0
         canvas.presses = 0
+        scrollSpy.clear()
         toolbar.colorPanelVisible = false
         annotationInput.visible = false
         annotationInput.text = ""
@@ -220,12 +242,12 @@ TestCase {
     function test_icons_only_with_keys_in_tooltips() {
         // Grouped by dividers, the primary copy last, and no key letters on buttons.
         const order = ["select", "rect", "ellipse", "arrow", "pen", "text", "redact",
-                       "marker", "undo", "redo", "pin", "save", "copy"]
+                       "marker", "undo", "redo", "pin", "scroll", "save", "copy"]
         for (let i = 1; i < order.length; ++i)
             verify(visualItem(toolbar, "tool_" + order[i - 1]).x <
                    visualItem(toolbar, "tool_" + order[i]).x)
         verify(visualItem(toolbar, "toolLabel_rect") === null)
-        verify(visualItem(toolbar, "toolbar").width < 460)
+        verify(visualItem(toolbar, "toolbar").width < 490)
         const rect = visualItem(toolbar, "tool_rect")
         mouseMove(rect, rect.width / 2, rect.height / 2)
         tryCompare(toolbar, "toolbarTooltipVisible", true)
@@ -279,6 +301,95 @@ TestCase {
         const panel = visualItem(short, "colorPanel")
         verify(panel.y >= 0)
         verify(panel.y + panel.height <= short.height)
+    }
+
+    function test_scroll_button_and_shortcut() {
+        const button = visualItem(toolbar, "tool_scroll")
+        mouseClick(button, button.width / 2, button.height / 2)
+        compare(scrollSpy.count, 1)
+        testCase.forceActiveFocus()
+        keyClick(Qt.Key_L)
+        compare(scrollSpy.count, 2)
+        keyClick(Qt.Key_L, Qt.ShiftModifier)
+        document.selected = false
+        keyClick(Qt.Key_L)
+        compare(scrollSpy.count, 2)
+        // Without scrollCapture there is no panel.
+        verify(!visualItem(toolbar, "scrollPanel").visible)
+    }
+
+    function test_scroll_panel_stays_outside_selection() {
+        const cases = [
+            {selection: Qt.rect(100, 100, 400, 300), side: "right", fits: true},
+            {selection: Qt.rect(700, 100, 500, 300), side: "left", fits: true},
+            {selection: Qt.rect(100, 20, 1100, 150), side: "below", fits: true},
+            {selection: Qt.rect(100, 540, 1100, 150), side: "above", fits: true},
+            {selection: Qt.rect(0, 180, 1280, 540), side: "above", fits: true},
+            {selection: Qt.rect(100, 100, 1100, 500), fits: false}
+        ]
+        for (const c of cases) {
+            const t = createTemporaryObject(toolbarComponent, testCase, {
+                width: 1280, height: 720, selectionRect: c.selection,
+                scroll: scrollMock, scrollPanelVisible: true
+            })
+            compare(t.scrollPanelFits, c.fits)
+            if (!c.fits) continue
+            const s = c.selection, p = visualItem(t, "scrollPanel")
+            verify(p.visible)
+            verify(p.x >= 8 && p.y >= 8 && p.x + p.width <= 1272 && p.y + p.height <= 712)
+            const side = p.x >= s.x + s.width ? "right" : p.x + p.width <= s.x ? "left"
+                       : p.y >= s.y + s.height ? "below" : p.y + p.height <= s.y ? "above" : ""
+            compare(side, c.side)
+        }
+    }
+
+    function test_scroll_panel_actions() {
+        const t = createTemporaryObject(toolbarComponent, testCase, {
+            width: 1280, height: 720, selectionRect: Qt.rect(100, 100, 400, 300),
+            scroll: scrollMock, scrollPanelVisible: true
+        })
+        const status = visualItem(t, "scrollStatus")
+        const preview = visualItem(t, "scrollPreview")
+        verify(!status.visible)
+        compare(preview.height, 360)
+        scrollMock.status = "Scroll back slowly"
+        verify(status.visible)
+        verify(preview.height < 360)
+        scrollMock.status = ""
+        compare(preview.height, 360)
+        const copy = visualItem(t, "scroll_copy")
+        const cancel = visualItem(t, "scroll_cancel")
+        waitForRendering(t)
+        mouseMove(cancel, cancel.width / 2, cancel.height / 2)
+        tryCompare(t, "toolbarTooltipVisible", true, 1200)
+        compare(t.toolbarTooltipKey, "")
+        compare(t.toolbarTooltipText, "Back to selection")
+        // Nothing to export until a frame is ready; cancel always works.
+        mouseClick(copy, copy.width / 2, copy.height / 2)
+        mouseClick(cancel, cancel.width / 2, cancel.height / 2)
+        compare(scrollMock.copyCount, 0)
+        compare(scrollMock.cancelCount, 1)
+        scrollMock.imageWidth = 400
+        scrollMock.imageHeight = 1800
+        scrollMock.ready = true
+        compare(visualItem(t, "scrollSize").text, "400 × 1800")
+        mouseClick(copy, copy.width / 2, copy.height / 2)
+        const save = visualItem(t, "scroll_save")
+        const mainCopy = visualItem(toolbar, "tool_copy")
+        const mainSave = visualItem(toolbar, "tool_save")
+        compare(save.x - cancel.x, mainCopy.x - mainSave.x)
+        compare(copy.x - save.x, mainCopy.x - mainSave.x)
+        const panel = visualItem(t, "scrollPanel")
+        const bar = visualItem(toolbar, "toolbar")
+        compare(panel.height - copy.mapToItem(panel, 0, copy.height).y,
+                bar.height - mainCopy.mapToItem(bar, 0, mainCopy.height).y)
+        compare(copy.modelData.icon, mainCopy.modelData.icon)
+        compare(save.modelData.icon, mainSave.modelData.icon)
+        mouseClick(save, save.width / 2, save.height / 2)
+        compare(scrollMock.copyCount, 1)
+        compare(scrollMock.saveCount, 1)
+        scrollMock.ready = false
+        scrollMock.status = ""
     }
 
     // A process kept alive by pins reuses the toolbar, so nothing may stay

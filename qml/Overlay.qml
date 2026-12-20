@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import QtQuick
+import QtQuick.Window
 
 Item {
     id: root
@@ -16,10 +17,22 @@ Item {
     readonly property real textLineHeight: textMetrics.lineSpacing
     readonly property real localX: activeRect.x - screenRect.x
     readonly property real localY: activeRect.y - screenRect.y
-    readonly property real holeLeft: activeRect.width > 0 ? Math.max(0, Math.min(width, localX)) : 0
-    readonly property real holeTop: activeRect.height > 0 ? Math.max(0, Math.min(height, localY)) : 0
-    readonly property real holeRight: activeRect.width > 0 ? Math.max(0, Math.min(width, localX + activeRect.width)) : 0
-    readonly property real holeBottom: activeRect.height > 0 ? Math.max(0, Math.min(height, localY + activeRect.height)) : 0
+    // A fractional-scale crop rounds outwards; keep the dimmer outside those pixels.
+    readonly property real scrollGap: scrollHere ? 2 : 0
+    readonly property real holeLeft: activeRect.width > 0 ? Math.max(0, Math.min(width, localX - scrollGap)) : 0
+    readonly property real holeTop: activeRect.height > 0 ? Math.max(0, Math.min(height, localY - scrollGap)) : 0
+    readonly property real holeRight: activeRect.width > 0 ? Math.max(0, Math.min(width, localX + activeRect.width + scrollGap)) : 0
+    readonly property real holeBottom: activeRect.height > 0 ? Math.max(0, Math.min(height, localY + activeRect.height + scrollGap)) : 0
+    readonly property var scroll: scrollCapture
+    readonly property bool scrolling: scroll.active
+    onScrollingChanged: if (scrolling) sizeIndicator.visible = false
+    readonly property bool scrollHere: scrolling && scroll.screenIndex === screenIndex
+    // The selection lies on this monitor and the scroll panel fits outside it.
+    readonly property bool scrollPanelFits: document.selected &&
+        localX >= 0 && localY >= 0 &&
+        localX + document.selection.width <= width &&
+        localY + document.selection.height <= height &&
+        annotationToolbar.scrollPanelFits
     property real textX: 0
     property real textY: 0
     // Touchpads scroll in small steps; whole 120-unit notches change sizes.
@@ -35,7 +48,7 @@ Item {
     // laptop's seat reports one pointer typed as a touchpad, mice included,
     // which WheelHandler's default of mice alone would decline.
     WheelHandler {
-        enabled: document.selected
+        enabled: document.selected && !root.scrolling
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: event => {
             root.wheelRemainder += event.angleDelta.y
@@ -90,6 +103,16 @@ Item {
             event.accepted = true
             return
         }
+        if (root.scrolling) {
+            event.accepted = true
+            const modifiers = event.modifiers & ~Qt.KeypadModifier
+            if (event.isAutoRepeat || (modifiers !== Qt.NoModifier && modifiers !== Qt.ControlModifier))
+                return
+            if (event.key === Qt.Key_S) root.scroll.save()
+            else if (event.key === Qt.Key_C || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                root.scroll.copy()
+            return
+        }
         if (event.key === Qt.Key_C && event.modifiers === Qt.NoModifier &&
             (!document.selected || document.adjustingSelection)) {
             exporter.copyColor()
@@ -109,6 +132,8 @@ Item {
         id: screenImage
         objectName: "screenCaptureImage"
         anchors.fill: parent
+        // The live window must show through the selection.
+        visible: !root.scrollHere
         source: screenIndex >= 0 && capture.imagesReady
                 ? "image://captures/" + screenIndex + "/" + capture.generation : ""
         fillMode: Image.Stretch
@@ -123,7 +148,7 @@ Item {
 
     Rectangle {
         objectName: "selectionBorder"
-        visible: root.activeRect.width > 0 && root.activeRect.height > 0
+        visible: root.activeRect.width > 0 && root.activeRect.height > 0 && !root.scrolling
         x: root.localX
         y: root.localY
         width: root.activeRect.width
@@ -133,13 +158,28 @@ Item {
         border.width: 2
     }
 
+    Rectangle {
+        objectName: "scrollBorder"
+        visible: root.scrollHere
+        readonly property real outset: root.scrollGap + border.width
+        x: root.localX - outset
+        y: root.localY - outset
+        width: document.selection.width + 2 * outset
+        height: document.selection.height + 2 * outset
+        color: "transparent"
+        border.color: "#ffffff"
+        border.width: 2
+    }
+
     AnnotationLayer {
         objectName: "marks"
+        visible: !root.scrolling
         annotations: document
         screenRect: root.screenRect
     }
     AnnotationLayer {
         objectName: "draftMarks"
+        visible: !root.scrolling
         annotations: document
         screenRect: root.screenRect
         draft: true
@@ -163,7 +203,7 @@ Item {
             z: 6
             x: root.localX + document.selection.width * modelData.horizontal - width / 2
             y: root.localY + document.selection.height * modelData.vertical - height / 2
-            visible: document.selected && document.tool === "select"
+            visible: document.selected && document.tool === "select" && !root.scrolling
         }
     }
 
@@ -171,6 +211,7 @@ Item {
         id: picker
         property bool lastMarkerClickAdded: false
         anchors.fill: parent
+        enabled: !root.scrolling
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: document.cursorShape
@@ -310,7 +351,7 @@ Item {
 
     Rectangle {
         objectName: "selectionDimensions"
-        visible: root.activeRect.width > 0 && root.activeRect.height > 0 &&
+        visible: root.activeRect.width > 0 && root.activeRect.height > 0 && !root.scrolling &&
                  document.labelScreen(root.activeRect) === root.screenIndex
         x: Math.max(8, Math.min(root.localX, root.width - width - 8))
         y: Math.max(8, Math.min(root.localY - height - 5, root.height - height - 8))
@@ -341,7 +382,7 @@ Item {
         readonly property int pixelY: Math.floor(picker.mouseY * imageRatio)
         readonly property string hex: visible
             ? exporter.colorAt(root.screenIndex, picker.mouseX, picker.mouseY) : ""
-        visible: root.captureReady && picker.containsMouse &&
+        visible: root.captureReady && picker.containsMouse && !root.scrolling &&
                  (!document.selected || document.adjustingSelection)
         z: 8
         width: cells * cell + 2
@@ -412,11 +453,15 @@ Item {
         objectName: "annotationToolbar"
         anchors.fill: parent
         z: 10
-        toolbarVisible: document.selected && document.toolbarScreen === root.screenIndex
+        toolbarVisible: document.selected && document.toolbarScreen === root.screenIndex &&
+                        !root.scrolling
+        scroll: root.scroll
+        scrollPanelVisible: root.scrollHere
         selectionRect: Qt.rect(root.localX, root.localY,
                                document.selection.width, document.selection.height)
         onCommitRequested: if (editor.visible) editor.commitText()
         onFocusRequested: root.forceActiveFocus()
+        onScrollRequested: root.scroll.start(root.Window.window, root.scrollPanelFits)
     }
 
     // Shows a size the wheel or [ ] just set, beside the pointer.
@@ -461,7 +506,7 @@ Item {
 
     Rectangle {
         objectName: "statusPanel"
-        visible: exporter.status.length > 0
+        visible: exporter.status.length > 0 && !root.scrolling
         z: 20
         anchors.horizontalCenter: parent.horizontalCenter
         y: 8

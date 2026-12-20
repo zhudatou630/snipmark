@@ -7,10 +7,14 @@
 #include "screencapture.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+
+#include <chrono>
+#include <thread>
 
 class ScreenCaptureTest : public QObject {
   Q_OBJECT
@@ -78,6 +82,60 @@ private slots:
     QVERIFY(images[1].isNull());
     QVERIFY(images[2].isNull());
     QVERIFY(images[3].isNull());
+  }
+
+  void streamsTheSelectedNativePixels() {
+    const QImage whole = captureOutputs({QStringLiteral("HEADLESS-1")}, 5000)[0];
+    QVERIFY(!whole.isNull());
+    std::atomic_bool stop = false;
+    QImage frame;
+    int frames = 0;
+    // A logical size of half the 640x480 buffer stands for scale 2.
+    const QString error = streamRegion(
+        QStringLiteral("HEADLESS-1"), QRectF(10, 20, 100, 50), QSizeF(320, 240),
+        stop, [&](const QImage &image) {
+          frame = image;
+          ++frames;
+          return false;
+        });
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(frames, 1);
+    QCOMPARE(frame.size(), QSize(200, 100));
+    QCOMPARE(frame, whole.copy(20, 40, 200, 100));
+  }
+
+  void stopsPromptlyOnAStaticOutput() {
+    std::atomic_bool stop = false;
+    int frames = 0;
+    QElapsedTimer timer;
+    std::thread stopper([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      timer.start();
+      stop = true;
+    });
+    const QString error = streamRegion(
+        QStringLiteral("HEADLESS-1"), QRectF(0, 0, 64, 48), QSizeF(640, 480),
+        stop, [&](const QImage &) {
+          ++frames;
+          return true;
+        });
+    const qint64 latency = timer.elapsed();
+    stopper.join();
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    // Nothing changes, so only the first frame is delivered.
+    QCOMPARE(frames, 1);
+    QVERIFY2(latency < 200, qPrintable(QString::number(latency)));
+  }
+
+  void refusesWhatItCannotStream() {
+    std::atomic_bool stop = false;
+    const auto never = [](const QImage &) { return false; };
+    QVERIFY(!streamRegion(QStringLiteral("HEADLESS-2"), QRectF(0, 0, 10, 10),
+                          QSizeF(240, 320), stop, never).isEmpty());
+    QVERIFY(!streamRegion(QStringLiteral("MISSING-1"), QRectF(0, 0, 10, 10),
+                          QSizeF(640, 480), stop, never).isEmpty());
+    QVERIFY(!streamRegion(QStringLiteral("HEADLESS-1"), QRectF(700, 0, 10, 10),
+                          QSizeF(640, 480), stop, never).isEmpty());
   }
 };
 

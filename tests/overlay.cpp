@@ -7,8 +7,10 @@
 #include "capture.h"
 #include "document.h"
 #include "exporter.h"
+#include "scrollcapture.h"
 #include "theme.h"
 
+#include <LayerShellQt/window.h>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -77,6 +79,7 @@ struct Overlay {
   Capture capture;
   Document document;
   Exporter exporter{&capture, &document};
+  ScrollCapture scroll{&capture, &document, &exporter};
   Theme theme;
   QQuickView view;
 
@@ -86,6 +89,7 @@ struct Overlay {
     QVERIFY(finished.wait(10000));
     QCOMPARE(finished.first().first().toString(), QString());
     document.reset(capture.screens(), capture.windows());
+    scroll.install(*view.engine());
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     QQmlContext *context = view.engine()->rootContext();
     context->setContextProperty("capture", &capture);
@@ -144,6 +148,49 @@ private slots:
     qputenv("XDG_SESSION_TYPE", "wayland");
     qputenv("HYPRLAND_INSTANCE_SIGNATURE", "test");
     qunsetenv("WAYLAND_DISPLAY");
+  }
+
+  void scrollModeExposesOnlyTheSelectionAndCancels() {
+    Overlay overlay;
+    overlay.load();
+    auto &view = overlay.view;
+    view.setColor(Qt::transparent);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    drag(view, {100, 100}, {700, 400});
+    const QRectF original = overlay.document.selection();
+    QTest::keyClick(&view, Qt::Key_L);
+    QVERIFY2(overlay.scroll.active(), qPrintable(overlay.exporter.status()));
+    auto *layer = LayerShellQt::Window::get(&view);
+    QCOMPARE(layer->keyboardInteractivity(),
+             LayerShellQt::Window::KeyboardInteractivityExclusive);
+    QVERIFY(!view.mask().contains({300, 250}));
+    QVERIFY(view.mask().contains({50, 50}));
+    auto *panel = view.rootObject()->findChild<QQuickItem *>("scrollPanel");
+    QVERIFY(panel && panel->isVisible());
+    const QImage live = view.grabWindow();
+    QCOMPARE(live.pixelColor(300, 250).alpha(), 0);
+    // Outward rounding at fractional scale can include a pixel on any side.
+    for (QPoint edge : {QPoint(99, 250), QPoint(700, 250), QPoint(300, 99),
+                        QPoint(300, 400)})
+      QCOMPARE(live.pixelColor(edge).alpha(), 0);
+    QVERIFY(live.pixelColor(50, 50).alpha() > 0);
+    QSignalSpy done(&overlay.exporter, &Exporter::done);
+    QTest::keyClick(&view, Qt::Key_Escape);
+    QCOMPARE(done.count(), 1);
+    // App::becomeIdle normally handles this cleanup on done().
+    overlay.scroll.cancel();
+    QVERIFY(!overlay.scroll.active());
+    QVERIFY(!panel->isVisible());
+    QVERIFY(view.mask().isEmpty());
+    QCOMPARE(layer->keyboardInteractivity(),
+             LayerShellQt::Window::KeyboardInteractivityOnDemand);
+    QCOMPARE(overlay.document.selection(), original);
+    overlay.document.addText(200, 200, QStringLiteral("test"));
+    QTest::keyClick(&view, Qt::Key_L);
+    QVERIFY(!overlay.scroll.active());
+    QVERIFY(!overlay.exporter.status().isEmpty());
+    QCOMPARE(overlay.document.annotationCount(), 1);
   }
 
   void copyColorWhileAdjustingSelection() {
