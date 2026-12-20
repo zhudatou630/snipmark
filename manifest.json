@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "zhudatou630.snipmark",
+  "name": "Snipmark",
+  "version": "0.1.0",
+  "author": "zhudatou630",
+  "license": "GPL-3.0-only",
+  "description": "Snipaste-style screenshots for Omarchy: annotate, pin and pick colors.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Snipmark",
+    "description": "Left-click to capture; right-click for a five-second countdown. Requires the snipmark binary.",
+    "category": "Utilities",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
